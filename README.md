@@ -66,7 +66,7 @@ The page loads the packed files in `dist/`. After changing anything in `js/` or 
 npm run build
 ```
 
-A test fails if you forget.
+This also marks the page's files with a version, so that a browser never mixes old ones with new. A test fails if you forget.
 
 ## Test it
 

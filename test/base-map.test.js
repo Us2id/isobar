@@ -216,9 +216,9 @@ test('asks a map server only for closer tiles, or if the file does not come', as
   const { asked, tiles } = servers((url) => (url.includes('/data/') ? new Response('', { status: 500 }) : new Response('from afar')));
   assert.equal(text(await tiles.tile(6, 45, 27)), 'from afar');
   assert.deepEqual(asked, ['https://tiles.versatiles.org/tiles/osm/6/45/27']);
-  assert.equal(text(await tiles.tile(3, 5, 3)), 'from afar');
-  const own = 'https://isobar.test/data/world-3-1-0.gz';
-  assert.deepEqual(asked.slice(1), [own, own, 'https://tiles.versatiles.org/tiles/osm/3/5/3']);
+  assert.equal(text(await tiles.tile(3, 2, 3)), 'from afar');
+  const own = 'https://isobar.test/data/world-3-0-0.gz';
+  assert.deepEqual(asked.slice(1), [own, own, 'https://tiles.versatiles.org/tiles/osm/3/2/3']);
 });
 
 test('reads its own files even if a web server has unpacked them on the way', async () => {
@@ -261,6 +261,28 @@ test('swaps borders only in the tiles it has its own for, and shows none until i
   await waiting;
   assert.deepEqual(shown, ['ocean', 'boundary']);
   assert.deepEqual(await names(7, 91, 50), ['ocean', 'boundaries'], 'a tile next door that needs nothing of its own');
+});
+
+test('where the site draws borders itself, a map server never does', async () => {
+  let isReady = false;
+  const theirs = joinedTile(layerOf('ocean', 3), layerOf('boundaries', 2));
+  const { asked, tiles } = servers((url) => {
+    if (!url.endsWith('.gz')) return new Response(theirs);
+    if (!isReady) throw new TypeError('Failed to fetch');
+    return new Response(gzipSync(packTiles([['4/11/6', layerOf('boundary', 4)]])));
+  });
+  const names = async (...tile) => Object.keys(readTile(new Uint8Array(await tiles.tile(...tile))));
+  assert.deepEqual(await names(2, 2, 1), ['ocean'], 'far out, land and water without borders');
+  assert.deepEqual(await names(4, 2, 6), ['ocean', 'boundaries'], 'elsewhere the server stands in');
+  asked.length = 0;
+  let shown = null;
+  const waiting = names(4, 11, 6).then((layers) => { shown = layers; });
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(shown, null, 'the map keeps the coarser tile meanwhile');
+  assert.ok(asked.every((url) => url.endsWith('.gz')), 'and no server is asked');
+  isReady = true;
+  await waiting;
+  assert.deepEqual(shown, ['boundary'], "until the site's own arrives");
 });
 
 test('nothing to show there is an answer, not a failure', async () => {

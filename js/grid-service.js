@@ -3,6 +3,7 @@
 import { fieldById, sourceFor } from './catalog/fields.js';
 import { SharedJob } from './jobs.js';
 import { ENDS_SOONER, productFor, runsFor } from './sources.js';
+import { VERSION } from './version.js';
 
 const CACHE_SIZE = 12;
 // Long enough for a slow connection. The loader notices a stalled download itself, much sooner.
@@ -12,7 +13,7 @@ const HOUR = 3_600_000;
 // How long to keep an answer from an older run before looking again for the newest one.
 const RECHECK_MS = 10 * 60_000;
 
-const startWorker = () => new Worker(new URL('./grid-worker.js', import.meta.url), { type: 'module' });
+const startWorker = () => new Worker(new URL(`./grid-worker.js${VERSION}`, import.meta.url), { type: 'module' });
 
 export class GridService {
   constructor({ makeWorker = startWorker } = {}) {

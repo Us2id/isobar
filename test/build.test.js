@@ -1,19 +1,30 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { makeAll, packScript, parseModule, trim } from '../tools/build.js';
+import { makeAll, packScript, parseModule, stamp, trim } from '../tools/build.js';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('dist/ matches js/ and css/', () => {
+test('dist/ and the version in index.html match everything they are made from', () => {
   const made = makeAll();
-  assert.deepEqual(readdirSync(new URL('../dist/', import.meta.url)).filter((name) => !name.startsWith('.')).sort(), Object.keys(made).sort());
-  for (const [name, text] of Object.entries(made)) assert.ok(read(`dist/${name}`) === text, `dist/${name} is out of date. Run: npm run build`);
+  const inDist = readdirSync(new URL('../dist/', import.meta.url)).filter((name) => !name.startsWith('.')).map((name) => `dist/${name}`);
+  assert.deepEqual([...inDist, 'index.html'].sort(), Object.keys(made).sort());
+  for (const [path, text] of Object.entries(made)) assert.ok(read(path) === text, `${path} is out of date. Run: npm run build`);
+});
+
+test('every file that belongs to this version says so, and nothing else does', () => {
+  const version = read('dist/version.txt').trim();
+  assert.match(version, /^\w{10}$/);
+  const addresses = [...read('index.html').matchAll(/(?:href|src)="([^"#:]+)"/g)].map(([, address]) => address);
+  for (const address of addresses) assert.equal(address.endsWith(`?v=${version}`), /^(dist|data)\//.test(address), address);
+  const page = '<link href="dist/a.css?v=0123456789"><link href="data/b.gz"><script src="vendor/c.js"></script><a href="https://example.com/dist/d.js">';
+  assert.equal(stamp(page, 'new'), '<link href="dist/a.css?v=new"><link href="data/b.gz?v=new"><script src="vendor/c.js"></script><a href="https://example.com/dist/d.js">');
+  assert.equal(stamp(stamp(page, 'new')), stamp(page));
 });
 
 test('the page asks early for files that exist', () => {
   const page = read('index.html');
-  const own = [...page.matchAll(/(?:href|src)="([^"#:]+)"/g)].map(([, path]) => path);
+  const own = [...page.matchAll(/(?:href|src)="([^"#:?]+)(?:\?[^"#:]*)?"/g)].map(([, path]) => path);
   assert.ok(own.includes('dist/app.js') && own.includes('data/world.gz') && own.includes('vendor/maplibre-gl/maplibre-gl.js'));
   for (const path of own) assert.ok(readFileSync(new URL(`../${path}`, import.meta.url)).length > 0, path);
 });

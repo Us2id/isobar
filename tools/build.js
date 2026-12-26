@@ -2,7 +2,9 @@
 // file costs a wait, so a visitor waits for one script rather than 45. The code itself stays as written, without
 // its comments and indents. Run it after changing anything in js/ or css/:
 //   npm run build
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+// It also marks the addresses in index.html with a version, so that a browser never mixes old files with new.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = new URL('../', import.meta.url);
@@ -64,17 +66,34 @@ export function packScript(entry, load = read) {
 
 const packStyles = (paths) => `/* ${NOTE} */\n${paths.map((path) => read(path).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\n\s*/g, '\n').trim()).join('\n')}\n`;
 
-// What goes into dist/. Its files refer to others the way those in js/ and css/ do, so it has to stay beside them.
-export const makeAll = () => ({
-  'app.js': packScript('js/main.js'),
-  'grid-worker.js': packScript('js/grid-worker.js'),
-  'app.css': packStyles(['vendor/maplibre-gl/maplibre-gl.css', 'css/style.css']),
-});
+// The addresses in index.html that carry the version (see js/version.js).
+const VERSIONED = /="((?:dist|data)\/[^"?]+)(?:\?v=\w*)?"/g;
+export const stamp = (page, version) => page.replace(VERSIONED, version ? `="$1?v=${version}"` : '="$1"');
+
+// What the page is made of, except for the libraries, as a short mark that changes whenever any of it does.
+function versionOf(files) {
+  const hash = createHash('sha256').update(stamp(read('index.html')));
+  for (const text of Object.values(files)) hash.update(text);
+  for (const name of readdirSync(new URL('data/', ROOT)).filter((file) => /\.(gz|json)$/.test(file)).sort()) hash.update(name).update(readFileSync(new URL(`data/${name}`, ROOT)));
+  return hash.digest('hex').slice(0, 10);
+}
+
+// Everything this makes. The files in dist/ refer to others the way those in js/ and css/ do, so it has to stay
+// beside them.
+export function makeAll() {
+  const files = {
+    'dist/app.js': packScript('js/main.js'),
+    'dist/grid-worker.js': packScript('js/grid-worker.js'),
+    'dist/app.css': packStyles(['vendor/maplibre-gl/maplibre-gl.css', 'css/style.css']),
+  };
+  const version = versionOf(files);
+  return { ...files, 'dist/version.txt': `${version}\n`, 'index.html': stamp(read('index.html'), version) };
+}
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   mkdirSync(new URL('dist/', ROOT), { recursive: true });
-  for (const [name, text] of Object.entries(makeAll())) {
-    writeFileSync(new URL(`dist/${name}`, ROOT), text);
-    console.log(`dist/${name.padEnd(16)} ${Math.round(text.length / 1024)} KB`);
+  for (const [path, text] of Object.entries(makeAll())) {
+    writeFileSync(new URL(path, ROOT), text);
+    console.log(`${path.padEnd(20)} ${Math.ceil(text.length / 1024)} KB`);
   }
 }

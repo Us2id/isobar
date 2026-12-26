@@ -3,8 +3,9 @@ import { BASE_SCHEME, baseStyle, NAMES_SCHEME, splitStyle } from './base-style.j
 import { BaseTiles, DETAIL_HOST, download, keepTrying } from './base-tiles.js';
 import { BASEMAP_ATTRIBUTION } from './config.js';
 import { el } from './dom.js';
+import { VERSION } from './version.js';
 
-const NAMES_FILE = new URL('../data/names.json', import.meta.url);
+const NAMES_FILE = new URL(`../data/names.json${VERSION}`, import.meta.url);
 const fetchFile = (...request) => fetch(...request);
 
 // The names as map shapes, from the site's short list of [class, name, longitude, latitude, rank, capital].

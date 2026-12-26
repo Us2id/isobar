@@ -2,7 +2,9 @@
 // needs no other server. Closer than that, tiles come from VersaTiles, with OpenFreeMap as the backup.
 // Until a closer tile arrives, the map goes on showing the coarser one, so it's never blank.
 import { Turns } from './jobs.js';
+import { VERSION } from './version.js';
 
+const FAR_ZOOM = 2;
 export const WORLD_ZOOM = 4;
 export const LAST_ZOOM = 10; // the closest the map goes
 
@@ -34,7 +36,7 @@ class NoSuchFile extends Error {}
 class Resting extends Error {}
 
 // The world map comes in files of a few tiles each: zooms 0 to 2 together, then blocks of 4 by 4.
-export const packName = (z, x, y) => (z <= 2 ? 'world' : `world-${z}-${x >> 2}-${y >> 2}`);
+export const packName = (z, x, y) => (z <= FAR_ZOOM ? 'world' : `world-${z}-${x >> 2}-${y >> 2}`);
 
 // A pack is the length of a list, the list of where each tile starts and ends, then the tiles.
 export function readPack(buffer) {
@@ -183,14 +185,19 @@ export class BaseTiles {
       const [tile, borders] = await Promise.all([this.closeTile(z, x, y, signal), this.ownBorders(z, x, y, signal)]);
       return borders ? swapBorders(tile, borders) : tile;
     }
-    // The site's own, or else a map server's. One of them has to come, because there's no coarser map to show.
+    // The site's own, or else a map server's, so that the map comes even if the site's files don't. But where the
+    // site draws borders itself, the server's never show: the map goes on with a coarser tile until its own
+    // arrives, and the farthest zooms, which have no coarser one, do without borders.
+    const drawsBorders = isNearOwnBorders(z, x, y);
     return keepTrying(async () => {
       try {
         // The map takes over the memory it's given, so it gets a copy.
         return (await this.pack(packName(z, x, y))).get(`${z}/${x}/${y}`).slice(0);
-      } catch {
+      } catch (error) {
         signal?.throwIfAborted();
-        return this.fromServers(z, x, y, signal);
+        if (!drawsBorders) return this.fromServers(z, x, y, signal);
+        if (z > FAR_ZOOM) throw error;
+        return swapBorders(await this.fromServers(z, x, y, signal), new Uint8Array());
       }
     }, { waitMs: this.retryWaitMs, signal });
   }
@@ -224,7 +231,7 @@ export class BaseTiles {
   }
 
   async readFile(name) {
-    const get = () => download(this.fetchImpl, new URL(`${name}.gz`, this.folder), { stallMs: this.stallMs, line: this.ownLine });
+    const get = () => download(this.fetchImpl, new URL(`${name}.gz${VERSION}`, this.folder), { stallMs: this.stallMs, line: this.ownLine });
     const bytes = await get().catch(async (error) => {
       if (error instanceof Stalled) throw error; // a map server is a better bet than waiting as long again
       await wait(this.retryWaitMs);

@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node tools/build.js && python3 -m http.server 8000",
     "build": "node tools/build.js",
-    "build-world": "node tools/build-world.js",
+    "build-world": "node tools/build-world.js && node tools/build.js",
     "test": "node --test test/*.test.js",
     "check-fields": "node tools/check-fields.js",
     "cross-check": "node tools/cross-check.js"

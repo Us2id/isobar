@@ -1,6 +1,7 @@
 // Finding a place: search by name, type coordinates, or use saved and recent places.
 import { el } from './dom.js';
 import { formatCoordinates } from './format.js';
+import { pointInBoxes } from './geo.js';
 import { load, save } from './store.js';
 
 const GEOCODER = 'https://geocoding-api.open-meteo.com/v1/search';
@@ -23,25 +24,39 @@ export function parseCoordinates(text) {
   return { lat, lng, name: formatCoordinates(lat, lng), detail: 'Coordinates' };
 }
 
+// The search service files some regions elsewhere than the map does.
+const REGIONS = { 'Azad Kashmir, Pakistan': 'Jammu and Kashmir, India', 'Gilgit-Baltistan, Pakistan': 'Ladakh, India' };
+// And some mountains there under a country alone. These boxes lie well inside the second region.
+const MOUNTAINS = [
+  { west: 73.2, south: 36.2, east: 75.2, north: 36.6 }, { west: 74.2, south: 35.2, east: 76.7, north: 35.85 },
+  { west: 75.5, south: 34.8, east: 77.3, north: 35.4 }, { west: 76.7, south: 35.4, east: 77.2, north: 35.65 },
+  { west: 77.9, south: 34.7, east: 79.8, north: 35.4 },
+];
+const asOnTheMap = (detail) => Object.entries(REGIONS).reduce((text, [theirs, ours]) => text.replace(theirs, ours), String(detail ?? ''));
+
 export function geocoderResults(results = []) {
-  return results.map((place) => ({
-    lat: place.latitude,
-    lng: place.longitude,
-    name: place.name,
-    detail: [KIND_NAMES[place.feature_code], place.admin1, place.country].filter(Boolean).join(', '),
+  return results.map(({ latitude, longitude, name, feature_code: kind, admin1, country }) => ({
+    lat: latitude,
+    lng: longitude,
+    name,
+    detail: asOnTheMap([KIND_NAMES[kind], ...(pointInBoxes(MOUNTAINS, latitude, longitude) ? ['Ladakh', 'India'] : [admin1, country])].filter(Boolean).join(', ')),
   }));
 }
+
+// Places kept from earlier, which can still say what the service said then.
+const keptPlaces = (key) => {
+  const places = load(key, []);
+  return Array.isArray(places) ? places.map((place) => ({ ...place, detail: asOnTheMap(place?.detail) })) : [];
+};
 
 export class PlaceSearch {
   constructor({ input, list, onPick }) {
     Object.assign(this, { input, list, onPick });
-    this.saved = load('places', []);
-    this.recent = load('recent', []);
+    this.saved = keptPlaces('places');
+    this.recent = keptPlaces('recent');
     this.request = null;
     this.places = []; // what the list shows
     this.listFor = null; // and the text it answers
-    if (!Array.isArray(this.saved)) this.saved = [];
-    if (!Array.isArray(this.recent)) this.recent = [];
 
     input.addEventListener('input', () => this.onInput());
     input.addEventListener('focus', () => this.onInput());

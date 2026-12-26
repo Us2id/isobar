@@ -9,12 +9,12 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <!-- Everything the opening view needs is asked for here, side by side, because the scripts would only get to it
      later. The map comes first, then its names, the lettering and the script that fetches the forecast. -->
-<link rel="stylesheet" href="dist/app.css">
-<link rel="modulepreload" href="dist/app.js">
+<link rel="stylesheet" href="dist/app.css?v=c9408dcac4">
+<link rel="modulepreload" href="dist/app.js?v=c9408dcac4">
 <link rel="preload" as="script" href="vendor/maplibre-gl/maplibre-gl.js">
-<link rel="preload" as="fetch" href="data/world.gz" crossorigin>
-<link rel="preload" as="fetch" href="data/names.json" crossorigin fetchpriority="low">
-<link rel="modulepreload" href="dist/grid-worker.js" fetchpriority="low">
+<link rel="preload" as="fetch" href="data/world.gz?v=c9408dcac4" crossorigin>
+<link rel="preload" as="fetch" href="data/names.json?v=c9408dcac4" crossorigin fetchpriority="low">
+<link rel="modulepreload" href="dist/grid-worker.js?v=c9408dcac4" fetchpriority="low">
 <link rel="preload" as="font" type="font/woff2" href="vendor/fonts/b612-latin-400-normal.woff2" crossorigin fetchpriority="low">
 <link rel="preload" as="font" type="font/woff2" href="vendor/fonts/b612-latin-700-normal.woff2" crossorigin fetchpriority="low">
 <link rel="preconnect" href="https://noaa-gfs-bdp-pds.s3.amazonaws.com" crossorigin>
@@ -22,7 +22,7 @@
 <link rel="preconnect" href="https://tilecache.rainviewer.com" crossorigin>
 <link rel="dns-prefetch" href="https://storage.googleapis.com">
 <link rel="dns-prefetch" href="https://api.open-meteo.com">
-<script type="module" src="dist/app.js"></script>
+<script type="module" src="dist/app.js?v=c9408dcac4"></script>
 </head>
 <body>
 <main id="map" hidden aria-label="Weather map. Use the arrow keys to move and Enter for a forecast at the center."></main>

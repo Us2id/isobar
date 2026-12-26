@@ -256,6 +256,13 @@ test('understands typed coordinates, and rejects anything else', () => {
 test('describes search results in plain words', () => {
   const [airport] = geocoderResults([{ latitude: 40.6, longitude: -73.8, name: 'JFK', feature_code: 'AIRP', admin1: 'New York', country: 'United States' }]);
   assert.equal(airport.detail, 'Airport, New York, United States');
+  // The regions as the map has them.
+  const details = geocoderResults([
+    { latitude: 35.92, longitude: 74.31, name: 'Gilgit', feature_code: 'PPLA', admin1: 'Gilgit-Baltistan', country: 'Pakistan' },
+    { latitude: 35.75, longitude: 76.68, name: 'Gasherbrum Group', feature_code: 'MTS', country: 'Pakistan' },
+    { latitude: 32.28, longitude: 72.49, name: 'Muzaffarabad', feature_code: 'PPL', admin1: 'Punjab', country: 'Pakistan' },
+  ]).map(({ detail }) => detail);
+  assert.deepEqual(details, ['City, Ladakh, India', 'Ladakh, India', 'Town, Punjab, Pakistan']);
   assert.deepEqual(geocoderResults(undefined), []);
 });
 

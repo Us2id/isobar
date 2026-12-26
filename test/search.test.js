@@ -128,3 +128,22 @@ test('Enter that only confirms a word being composed does not search', () => {
   page.press('Enter');
   assert.equal(requests.length, 1);
 });
+
+test('places kept from earlier have their region as the map does', () => {
+  const kept = {
+    'isobar.places': [{ lat: 35.3, lng: 75.63, name: 'Skardu', detail: 'City, Gilgit-Baltistan, Pakistan' }, { lat: 19, lng: 73, name: 'A spot' }],
+    'isobar.recent': [{ lat: 34.37, lng: 73.47, name: 'Muzaffarabad', detail: 'City, Azad Kashmir, Pakistan' }],
+  };
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key) => (kept[key] ? JSON.stringify(kept[key]) : null), setItem() {} } });
+  try {
+    const { search } = openSearch();
+    assert.deepEqual(search.saved.map(({ name, detail }) => [name, detail]), [['Skardu', 'City, Ladakh, India'], ['A spot', '']]);
+    assert.deepEqual(search.recent.map(({ detail }) => detail), ['City, Jammu and Kashmir, India']);
+    kept['isobar.places'] = 'broken';
+    assert.deepEqual(openSearch().search.saved, []);
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'localStorage', before);
+    else delete globalThis.localStorage;
+  }
+});

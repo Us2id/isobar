@@ -959,8 +959,44 @@ this.current = null;
 }
 return { SharedJob, Turns, LatestLoad };
 })();
+const $version = (() => {
+const VERSION = new URL(import.meta.url).search; // '?v=' and ten letters and digits, or nothing in the tests
+const CHECK_AGAIN_MS = 60_000;
+const DONE_KEY = 'isobar.updatedTo';
+async function updateIfOld({
+isBusy = () => false, version = VERSION,
+fetchImpl = (...request) => fetch(...request), storage = () => sessionStorage, reload = () => location.reload(),
+} = {}) {
+if (!version) return false;
+try {
+const response = await fetchImpl(new URL('../dist/version.txt', import.meta.url), { cache: 'no-store' });
+const latest = (await response.text()).trim();
+if (!response.ok || !/^\w{10}$/.test(latest) || version === `?v=${latest}` || isBusy()) return false;
+if (storage().getItem(DONE_KEY) === latest) return false;
+storage().setItem(DONE_KEY, latest);
+} catch {
+return false; // no connection, or no storage: the page goes on as it is
+}
+reload();
+return true;
+}
+function stayUpToDate(isBusy) {
+let checkedAt = Date.now();
+updateIfOld({ isBusy });
+const checkAgain = () => {
+if (document.hidden || Date.now() - checkedAt < CHECK_AGAIN_MS) return;
+checkedAt = Date.now();
+updateIfOld({ isBusy });
+};
+document.addEventListener('visibilitychange', checkAgain);
+window.addEventListener('focus', checkAgain);
+}
+return { VERSION, updateIfOld, stayUpToDate };
+})();
 const $base_tiles = (() => {
 const { Turns } = $jobs;
+const { VERSION } = $version;
+const FAR_ZOOM = 2;
 const WORLD_ZOOM = 4;
 const LAST_ZOOM = 10; // the closest the map goes
 const DETAIL_HOST = 'https://tiles.versatiles.org';
@@ -981,7 +1017,7 @@ const SECOND_ROUND_MS = 3_000;
 class Stalled extends Error {}
 class NoSuchFile extends Error {}
 class Resting extends Error {}
-const packName = (z, x, y) => (z <= 2 ? 'world' : `world-${z}-${x >> 2}-${y >> 2}`);
+const packName = (z, x, y) => (z <= FAR_ZOOM ? 'world' : `world-${z}-${x >> 2}-${y >> 2}`);
 function readPack(buffer) {
 const length = new DataView(buffer).getUint32(0, true);
 const places = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
@@ -1112,12 +1148,15 @@ await wait(this.settleMs, signal);
 const [tile, borders] = await Promise.all([this.closeTile(z, x, y, signal), this.ownBorders(z, x, y, signal)]);
 return borders ? swapBorders(tile, borders) : tile;
 }
+const drawsBorders = isNearOwnBorders(z, x, y);
 return keepTrying(async () => {
 try {
 return (await this.pack(packName(z, x, y))).get(`${z}/${x}/${y}`).slice(0);
-} catch {
+} catch (error) {
 signal?.throwIfAborted();
-return this.fromServers(z, x, y, signal);
+if (!drawsBorders) return this.fromServers(z, x, y, signal);
+if (z > FAR_ZOOM) throw error;
+return swapBorders(await this.fromServers(z, x, y, signal), new Uint8Array());
 }
 }, { waitMs: this.retryWaitMs, signal });
 }
@@ -1145,7 +1184,7 @@ pack.catch(() => this.packs.delete(name));
 return pack;
 }
 async readFile(name) {
-const get = () => download(this.fetchImpl, new URL(`${name}.gz`, this.folder), { stallMs: this.stallMs, line: this.ownLine });
+const get = () => download(this.fetchImpl, new URL(`${name}.gz${VERSION}`, this.folder), { stallMs: this.stallMs, line: this.ownLine });
 const bytes = await get().catch(async (error) => {
 if (error instanceof Stalled) throw error; // a map server is a better bet than waiting as long again
 await wait(this.retryWaitMs);
@@ -1375,7 +1414,8 @@ const { BASE_SCHEME, baseStyle, NAMES_SCHEME, splitStyle } = $base_style;
 const { BaseTiles, DETAIL_HOST, download, keepTrying } = $base_tiles;
 const { BASEMAP_ATTRIBUTION } = $config;
 const { el } = $dom;
-const NAMES_FILE = new URL('../data/names.json', import.meta.url);
+const { VERSION } = $version;
+const NAMES_FILE = new URL(`../data/names.json${VERSION}`, import.meta.url);
 const fetchFile = (...request) => fetch(...request);
 const nameFeatures = (rows) => ({
 type: 'FeatureCollection',
@@ -4562,12 +4602,13 @@ const $grid_service = (() => {
 const { fieldById, sourceFor } = $catalog_fields;
 const { SharedJob } = $jobs;
 const { ENDS_SOONER, productFor, runsFor } = $sources;
+const { VERSION } = $version;
 const CACHE_SIZE = 12;
 const TIMEOUT_MS = 300_000;
 const GRACE_MS = 5_000;
 const HOUR = 3_600_000;
 const RECHECK_MS = 10 * 60_000;
-const startWorker = () => new Worker(new URL('./grid-worker.js', import.meta.url), { type: 'module' });
+const startWorker = () => new Worker(new URL(`./grid-worker.js${VERSION}`, import.meta.url), { type: 'module' });
 class GridService {
 constructor({ makeWorker = startWorker } = {}) {
 this.makeWorker = makeWorker;
@@ -4971,6 +5012,7 @@ return { load, save };
 const $search = (() => {
 const { el } = $dom;
 const { formatCoordinates } = $format;
+const { pointInBoxes } = $geo;
 const { load, save } = $store;
 const GEOCODER = 'https://geocoding-api.open-meteo.com/v1/search';
 const WAIT_MS = 280;
@@ -4988,24 +5030,33 @@ const lng = Number(match[2]);
 if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
 return { lat, lng, name: formatCoordinates(lat, lng), detail: 'Coordinates' };
 }
+const REGIONS = { 'Azad Kashmir, Pakistan': 'Jammu and Kashmir, India', 'Gilgit-Baltistan, Pakistan': 'Ladakh, India' };
+const MOUNTAINS = [
+{ west: 73.2, south: 36.2, east: 75.2, north: 36.6 }, { west: 74.2, south: 35.2, east: 76.7, north: 35.85 },
+{ west: 75.5, south: 34.8, east: 77.3, north: 35.4 }, { west: 76.7, south: 35.4, east: 77.2, north: 35.65 },
+{ west: 77.9, south: 34.7, east: 79.8, north: 35.4 },
+];
+const asOnTheMap = (detail) => Object.entries(REGIONS).reduce((text, [theirs, ours]) => text.replace(theirs, ours), String(detail ?? ''));
 function geocoderResults(results = []) {
-return results.map((place) => ({
-lat: place.latitude,
-lng: place.longitude,
-name: place.name,
-detail: [KIND_NAMES[place.feature_code], place.admin1, place.country].filter(Boolean).join(', '),
+return results.map(({ latitude, longitude, name, feature_code: kind, admin1, country }) => ({
+lat: latitude,
+lng: longitude,
+name,
+detail: asOnTheMap([KIND_NAMES[kind], ...(pointInBoxes(MOUNTAINS, latitude, longitude) ? ['Ladakh', 'India'] : [admin1, country])].filter(Boolean).join(', ')),
 }));
 }
+const keptPlaces = (key) => {
+const places = load(key, []);
+return Array.isArray(places) ? places.map((place) => ({ ...place, detail: asOnTheMap(place?.detail) })) : [];
+};
 class PlaceSearch {
 constructor({ input, list, onPick }) {
 Object.assign(this, { input, list, onPick });
-this.saved = load('places', []);
-this.recent = load('recent', []);
+this.saved = keptPlaces('places');
+this.recent = keptPlaces('recent');
 this.request = null;
 this.places = []; // what the list shows
 this.listFor = null; // and the text it answers
-if (!Array.isArray(this.saved)) this.saved = [];
-if (!Array.isArray(this.recent)) this.recent = [];
 input.addEventListener('input', () => this.onInput());
 input.addEventListener('focus', () => this.onInput());
 input.addEventListener('keydown', (event) => {
@@ -6322,6 +6373,7 @@ const { load, save } = $store;
 const { ForecastStrip } = $strip;
 const { Timeline } = $timeline;
 const { defaultSystem, describeWind, formatValue, fullSpeed, SYSTEMS } = $units;
+const { stayUpToDate } = $version;
 const { WmsLayer } = $wms_layer;
 const STATUS_TICK_MS = 30_000;
 const RETRY_MAP_MS = 1500;
@@ -6839,6 +6891,7 @@ await new Promise((resolve) => { setTimeout(resolve, RETRY_MAP_MS); });
 say("The map didn't load. Check your connection and reload the page.");
 }
 startBasemap();
+stayUpToDate(() => Boolean(spot) || byId('place-input').value !== '');
 if (viewMode === 'flat') byId('globe').hidden = true;
 const remembered = new Set(enabled);
 enabled.clear();

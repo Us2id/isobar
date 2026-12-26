@@ -28,6 +28,7 @@ import { load, save } from './store.js';
 import { ForecastStrip } from './strip.js';
 import { Timeline } from './timeline.js';
 import { defaultSystem, describeWind, formatValue, fullSpeed, SYSTEMS } from './units.js';
+import { stayUpToDate } from './version.js';
 import { WmsLayer } from './wms-layer.js';
 
 const STATUS_TICK_MS = 30_000;
@@ -632,6 +633,7 @@ async function openFirstMap() {
 // The globe is where visitors land, unless they last chose the flat map. What it needs is asked for before
 // anything else, and none of it waits for another part.
 startBasemap();
+stayUpToDate(() => Boolean(spot) || byId('place-input').value !== '');
 if (viewMode === 'flat') byId('globe').hidden = true;
 const remembered = new Set(enabled);
 enabled.clear();
