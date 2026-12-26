@@ -2,7 +2,7 @@
 // Inside the US that is the National Weather Service. Elsewhere, or when NWS is down, Open-Meteo.
 import { NWS_API, NWS_COVERAGE, OPEN_METEO_API } from './config.js';
 import { pointInBoxes } from './geo.js';
-import { compassToDegrees } from './units.js';
+import { compassToDegrees, formatValue } from './units.js';
 import { formatCoordinates, formatWeekday } from './format.js';
 
 const TIMEOUT_MS = 20_000;
@@ -65,17 +65,21 @@ export function nwsHours(periods) {
   }));
 }
 
-// NWS lists days and nights separately. Each row pairs a day with the night after it.
+// NWS lists days and nights separately. Each row pairs a day with the night after it. The words are
+// the day's, so the night's rain chance is kept apart.
 export function nwsDays(periods) {
   const rows = [];
   for (const period of periods) {
     const tempC = period.temperatureUnit === 'F' ? fToC(period.temperature) : period.temperature;
+    const rainPercent = period.probabilityOfPrecipitation?.value ?? 0;
+    const row = { label: period.name, summary: sentenceCase(period.shortForecast), rainPercent, rainMm: null };
     if (period.isDaytime) {
-      rows.push({ label: period.name, highC: tempC, lowC: null, summary: sentenceCase(period.shortForecast) });
+      rows.push({ ...row, highC: tempC, lowC: null });
     } else if (rows.length > 0 && rows.at(-1).lowC === null && rows.at(-1).highC !== null) {
       rows.at(-1).lowC = tempC;
+      rows.at(-1).nightPercent = rainPercent;
     } else {
-      rows.push({ label: period.name, highC: null, lowC: tempC, summary: sentenceCase(period.shortForecast) });
+      rows.push({ ...row, highC: null, lowC: tempC });
     }
   }
   return rows.slice(0, 7);
@@ -96,29 +100,82 @@ export function wmoSummary(code) {
   return 'Not available';
 }
 
+// The least rain a gauge would record, in mm.
+const MEASURABLE_MM = 0.1;
+
+// Cloud cover in the words used for Open-Meteo's cloud codes, split at 1, 3 and 7 eighths of the sky.
+export function skySummary(percent) {
+  if (percent == null) return 'Not available';
+  if (percent < 12.5) return 'Clear';
+  if (percent < 37.5) return 'Mostly clear';
+  return percent < 87.5 ? 'Partly cloudy' : 'Cloudy';
+}
+
+// Open-Meteo's weather code can say rain while its own rain amount is zero, so rain and snow are only
+// named when some falls. Thunder is named either way, because a storm can be dangerous and dry.
+const namesRain = (code) => code >= 51;
+const rainIsReal = (code, rainMm) => code >= 95 || (namesRain(code) && !(rainMm < MEASURABLE_MM));
+
+// What falls during an hour is reported at its end, so each hour's rain comes from the next entry.
+// Everything else is as it stands when the hour starts.
 export function openMeteoHours(hourly) {
-  return hourly.time.map((time, i) => ({
-    start: time * 1000,
-    end: time * 1000 + HOUR,
-    tempC: hourly.temperature_2m[i],
-    rainPercent: hourly.precipitation_probability[i] ?? 0,
-    windMs: hourly.wind_speed_10m[i],
-    windFromDegrees: hourly.wind_direction_10m[i],
-    summary: wmoSummary(hourly.weather_code[i]),
-    isDay: hourly.is_day[i] === 1,
-  }));
+  return hourly.time.map((time, i) => {
+    const falling = hourly.weather_code[i + 1];
+    const sky = hourly.weather_code[i];
+    let summary;
+    if (rainIsReal(falling, hourly.precipitation[i + 1])) summary = wmoSummary(falling);
+    else summary = namesRain(sky) ? skySummary(hourly.cloud_cover[i]) : wmoSummary(sky);
+    return {
+      start: time * 1000,
+      end: time * 1000 + HOUR,
+      tempC: hourly.temperature_2m[i],
+      rainPercent: hourly.precipitation_probability[i + 1] ?? 0,
+      windMs: hourly.wind_speed_10m[i],
+      windFromDegrees: hourly.wind_direction_10m[i],
+      summary,
+      isDay: hourly.is_day[i] === 1,
+    };
+  });
 }
 
 export function openMeteoDays(daily, timeZone) {
-  return daily.time.map((time, i) => ({
-    label: i === 0 ? 'Today' : formatWeekday(time * 1000, { timeZone }),
-    highC: daily.temperature_2m_max[i],
-    lowC: daily.temperature_2m_min[i],
-    summary: wmoSummary(daily.weather_code[i]),
-  }));
+  return daily.time.map((time, i) => {
+    const code = daily.weather_code[i];
+    const rainMm = daily.precipitation_sum[i];
+    return {
+      label: i === 0 ? 'Today' : formatWeekday(time * 1000, { timeZone }),
+      highC: daily.temperature_2m_max[i],
+      lowC: daily.temperature_2m_min[i],
+      summary: namesRain(code) && !rainIsReal(code, rainMm) ? skySummary(daily.cloud_cover_mean[i]) : wmoSummary(code),
+      rainPercent: daily.precipitation_probability_max[i] ?? 0,
+      rainMm,
+    };
+  });
 }
 
-const upcoming = (hours, now, count = 48) => hours.filter((hour) => hour.end > now).slice(0, count);
+// A day in words, with its rain: "Light rain, 73% chance, 0.6 mm". Chances under 10% are left out.
+// Only Open-Meteo's forecasts come with amounts, and only NWS's with a separate chance for the night,
+// which is named when it's the higher one.
+export function describeDay({ summary, rainPercent, rainMm, nightPercent = 0 }, system) {
+  const likely = rainPercent >= 10;
+  const parts = [summary];
+  if (likely && /chance/i.test(summary)) {
+    parts[0] = `${summary} (${rainPercent}%)`;
+  } else if (likely) {
+    const saysWhat = /rain|drizzle|snow|shower|storm|sleet|ice|flurr/i.test(summary);
+    parts.push(`${rainPercent}% chance${saysWhat ? '' : ' of rain or snow'}`);
+  }
+  if (nightPercent >= 10 && nightPercent > rainPercent) {
+    parts.push(`${nightPercent}% ${likely ? '' : 'chance of rain or snow '}at night`);
+  }
+  if (rainMm != null && rainMm >= MEASURABLE_MM) {
+    const amount = formatValue(rainMm, 'depth', system);
+    parts.push(/^0 /.test(amount) ? `under 0.01${amount.slice(1)}` : amount);
+  }
+  return parts.join(', ');
+}
+
+export const upcoming = (hours, now, count = 48) => hours.filter((hour) => hour.end > now).slice(0, count);
 
 async function loadFromNws(lat, lng, now, options) {
   const point = await getJson(`${NWS_API}/points/${lat},${lng}`, options);
@@ -144,8 +201,8 @@ async function loadFromOpenMeteo(lat, lng, now, options) {
   const params = new URLSearchParams({
     latitude: lat,
     longitude: lng,
-    hourly: 'temperature_2m,precipitation_probability,wind_speed_10m,wind_direction_10m,weather_code,is_day',
-    daily: 'weather_code,temperature_2m_max,temperature_2m_min',
+    hourly: 'temperature_2m,precipitation_probability,precipitation,cloud_cover,wind_speed_10m,wind_direction_10m,weather_code,is_day',
+    daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,cloud_cover_mean',
     wind_speed_unit: 'ms',
     timezone: 'auto',
     timeformat: 'unixtime',
@@ -183,6 +240,15 @@ export async function loadForecast(lat, lng, { signal, fetchImpl = fetch, now = 
   }
 }
 
+// The forecast to show after checking again, given what came back, or null if nothing did. Open-Meteo
+// stands in when the National Weather Service fails, but not for a forecast of theirs already here.
+export function afterForecastCheck(previous, data, now) {
+  const had = previous.state === 'ready';
+  if (!data) return had ? previous : { state: 'failed' };
+  if (had && data.nwsFailed && previous.data.source === 'nws') return previous;
+  return { state: 'ready', data, loadedAt: now };
+}
+
 const SEVERITY_ORDER = ['Extreme', 'Severe', 'Moderate', 'Minor', 'Unknown'];
 const severityRank = (alert) => {
   const rank = SEVERITY_ORDER.indexOf(alert.severity);
@@ -205,6 +271,13 @@ export function normalizeAlerts(features) {
       instruction: tidyAlertText(p.instruction),
     }))
     .sort((a, b) => severityRank(a) - severityRank(b));
+}
+
+// The alerts to show after checking again. A failed check keeps the last good answer, marked as old,
+// so an outage neither hides a warning nor looks like an all-clear.
+export function afterAlertCheck(previous, result, now) {
+  if (result.state === 'failed' && previous?.state === 'ready') return { ...previous, recheckFailed: true };
+  return { ...result, checkedAt: now };
 }
 
 // Outcomes: 'ready', 'notCovered' (NWS doesn't serve this spot) or 'failed' (we couldn't check).

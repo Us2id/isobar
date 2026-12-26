@@ -1,4 +1,12 @@
-import { formatAge, formatClock, formatForecastTime } from './format.js';
+import { formatAge, formatForecastTime } from './format.js';
+import { ENDS_SOONER } from './sources.js';
+
+// The status of a forecast layer that couldn't load. `shown` is the time of what's still on screen.
+export const loadProblem = (error, message, shown) => ({
+  state: 'error',
+  message: error.message === ENDS_SOONER ? 'This forecast ends sooner. Pick an earlier time.' : message,
+  dataTime: shown,
+});
 
 // Turns a layer's status into the words shown beside it.
 // `tone` is 'normal', 'warn' (working but out of date) or 'error' (not working).
@@ -9,7 +17,7 @@ export function describeStatus(status, now = Date.now(), options = {}) {
     case 'outside':
       return { text: status.message, tone: 'normal' };
     case 'error': {
-      const shown = status.dataTime ? ` Showing ${formatClock(status.dataTime, options)}.` : '';
+      const shown = status.dataTime ? ` Showing ${formatForecastTime(status.dataTime, now, options)}.` : '';
       return { text: `${status.message}${shown}`, tone: 'error' };
     }
     case 'ok':
@@ -17,11 +25,11 @@ export function describeStatus(status, now = Date.now(), options = {}) {
         const when = formatForecastTime(status.validTime, now, options);
         return { text: status.note ? `Forecast for ${when}. ${status.note}.` : `Forecast for ${when}`, tone: 'normal' };
       }
-      if (status.note && !status.checkedAt) return { text: status.note, tone: 'normal' };
+      if (status.note && !status.checkedAt) return { text: status.note, tone: status.late ? 'warn' : 'normal' };
       if (status.dataTime) {
         const age = now - status.dataTime;
         if (status.staleAfterMs && age > status.staleAfterMs) {
-          return { text: `${formatAge(age)} old. NOAA may be delayed.`, tone: 'warn' };
+          return { text: `${formatAge(age)} old. ${status.provider ?? 'NOAA'} may be delayed.`, tone: 'warn' };
         }
         return { text: `${formatAge(age)} old`, tone: 'normal' };
       }
@@ -33,6 +41,18 @@ export function describeStatus(status, now = Date.now(), options = {}) {
     default:
       return { text: '', tone: 'normal' };
   }
+}
+
+// The words under the alerts for a spot. A failed check never reads as an all-clear: it says what
+// was true at the last good check, and when that was.
+export function describeAlertCheck({ state, alerts, checkedAt, recheckFailed }, now = Date.now()) {
+  if (state !== 'ready') return { text: '', tone: 'normal' };
+  const age = formatAge(now - checkedAt).toLowerCase();
+  const none = alerts.length === 0;
+  if (recheckFailed) {
+    return { text: none ? `Couldn't check again. No alerts were active ${age} ago.` : `Couldn't check for changes. These alerts are from ${age} ago.`, tone: 'error' };
+  }
+  return { text: `${none ? 'No active alerts here. ' : ''}Checked ${age} ago.`, tone: 'normal' };
 }
 
 // Combines the status of each coverage area currently on screen into one.

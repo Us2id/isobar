@@ -17,11 +17,15 @@ const metresToCm = (m) => m * 100;
 const secondsToMinutes = (s) => s / 60;
 
 // Each row: [label, API variable, unit, optional conversion to the unit's stored form]
+// `hourBefore` lists the variables that cover the hour before each time. The rest are as it stands then.
 export const SECTIONS = {
   weather: {
     label: 'More weather',
     url: FORECAST,
     params: { wind_speed_unit: 'ms' },
+    hourBefore: [
+      'rain', 'showers', 'snowfall', 'wind_gusts_10m', 'shortwave_radiation', 'direct_radiation', 'diffuse_radiation', 'sunshine_duration', 'uv_index',
+    ],
     rows: [
       ['Feels like', 'apparent_temperature', 'temp'],
       ['Humidity', 'relative_humidity_2m', 'percent'],
@@ -53,6 +57,7 @@ export const SECTIONS = {
   soil: {
     label: 'Soil and farming',
     url: FORECAST,
+    hourBefore: ['evapotranspiration', 'et0_fao_evapotranspiration'],
     rows: [
       ['Evapotranspiration (per hour)', 'evapotranspiration', 'depth'],
       ['Reference ET0 (per hour)', 'et0_fao_evapotranspiration', 'depth'],
@@ -127,6 +132,12 @@ export function summarize(times, values, convert, now = Date.now()) {
   };
 }
 
+// The hourly values of a variable, lined up so that each one describes the hour that starts at its time.
+export function hourlyFrom({ hourBefore = [] }, variable, hourly) {
+  const values = hourly[variable] ?? [];
+  return hourBefore.includes(variable) ? values.slice(1) : values;
+}
+
 export async function loadSection(id, lat, lng, signal) {
   const section = SECTIONS[id];
   const data = await getJson(section.url, {
@@ -140,7 +151,7 @@ export async function loadSection(id, lat, lng, signal) {
   const rows = section.rows.map(([label, variable, unit, convert]) => ({
     label,
     unit,
-    ...(summarize(data.hourly.time, data.hourly[variable] ?? [], convert) ?? {}),
+    ...(summarize(data.hourly.time, hourlyFrom(section, variable, data.hourly), convert) ?? {}),
   })).filter((row) => row.now !== undefined);
   let river = null;
   if (id === 'sea') {
@@ -201,10 +212,10 @@ export async function loadComparison(lat, lng, signal) {
     timezone: 'auto',
   }, signal);
   const start = data.hourly.time.findIndex((time) => time * 1000 + HOUR > Date.now());
-  const pick = (name, id) => (data.hourly[`${name}_${id}`] ?? []).slice(start, start + 48);
+  const pick = (name, id, from = start) => (data.hourly[`${name}_${id}`] ?? []).slice(from, from + 48);
   const models = COMPARED_MODELS.map(([id, name], index) => {
     const temps = pick('temperature_2m', id);
-    const rain = pick('precipitation', id).slice(0, 24).filter((value) => value != null);
+    const rain = pick('precipitation', id, start + 1).slice(0, 24).filter((value) => value != null); // each covers the hour before
     const wind = pick('wind_speed_10m', id).slice(0, 24).filter((value) => value != null);
     const day = temps.slice(0, 24).filter((value) => value != null);
     return {
@@ -276,7 +287,7 @@ export function renderComparison(box, { models }, system) {
   });
   const chartBox = el('div', { class: 'compare-chart' });
   box.replaceChildren(
-    el('p', { class: 'reading-note', text: `Models differ by ${spread} on the high${rainText}. The closer they agree, the more you can trust the forecast.` }),
+    el('p', { class: 'reading-note', text: `Models differ by ${spread} on the high${rainText}. Close agreement is a good sign, but all of them can still be wrong.` }),
     chartBox,
     el('table', { class: 'reading-table compare-table' },
       el('thead', {}, el('tr', {}, el('th', { scope: 'col', text: 'Next 24 hours' }), el('th', { scope: 'col', text: 'High / low' }), el('th', { scope: 'col', text: 'Rain and snow' }), el('th', { scope: 'col', text: 'Top wind' }))),

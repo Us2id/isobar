@@ -8,6 +8,7 @@ const cycleOf = (time) => pad(new Date(time).getUTCHours(), 2);
 const yyyymmddhh = (time) => `${yyyymmdd(time)}${cycleOf(time)}`;
 
 const hourlyThenThreeHourly = (hours) => (hours <= 120 ? Math.round(hours) : 120 + Math.round((hours - 120) / 3) * 3);
+const threeThenSixHourly = (hours) => (hours <= 144 ? Math.round(hours / 3) * 3 : 144 + Math.round((hours - 144) / 6) * 6);
 const everyHours = (step) => (hours) => Math.round(hours / step) * step;
 
 // NOAA's index files are one line per field: number:offset:date:VARIABLE:LEVEL:TIME:extra
@@ -23,11 +24,13 @@ export function parseNoaaIndex(text) {
   }));
 }
 
+// NOAA counts a total from the start of the forecast in days whenever it can: "0-1 day acc fcst", not
+// "0-24 hour".
 const TIME_KINDS = {
   inst: /^(\d+ hour fcst|anl)$/,
   ave: /^\d+-\d+ hour ave fcst$/,
   acc: /^\d+-\d+ hour acc fcst$/,
-  total: /^0-\d+ hour acc fcst$/,
+  total: /^0-\d+ (hour|day) acc fcst$/,
   max: /^\d+-\d+ hour max fcst$/,
   min: /^\d+-\d+ hour min fcst$/,
 };
@@ -50,8 +53,10 @@ export function parseEcmwfIndex(text) {
   });
 }
 
+// `p` can be a list, for a field whose name changes along the forecast.
 export function findEcmwfField(entries, { p, lev }) {
-  return entries.find((entry) => entry.param === p && (lev === undefined || entry.levelist === String(lev))) ?? null;
+  const names = [p].flat();
+  return entries.find((entry) => names.includes(entry.param) && (lev === undefined || entry.levelist === String(lev))) ?? null;
 }
 
 const noaa = { indexUrl: (url) => `${url}.idx`, parseIndex: parseNoaaIndex, findField: findNoaaField };
@@ -62,8 +67,21 @@ const ecmwf = {
 };
 
 const NOAA_GFS = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com';
-const ECMWF_DATA = 'https://data.ecmwf.int/forecasts';
+const gfsFile = (run, hour, resolution) => {
+  const cycle = cycleOf(run);
+  return `${NOAA_GFS}/gfs.${yyyymmdd(run)}/${cycle}/atmos/gfs.t${cycle}z.pgrb2.${resolution}.f${pad(hour, 3)}`;
+};
+// The same GFS grid with only every 2nd or 4th point, for about a third and a tenth of the download.
+const GFS_THINNED = { 2: '0p50', 4: '1p00' };
 
+// ECMWF's files, from its public copy on Google Cloud first. The copy has the same paths, is a minute
+// or so behind, and answers steadily, where ECMWF's own server can stall for 20 seconds or more.
+const ECMWF_HOSTS = ['https://storage.googleapis.com/ecmwf-open-data', 'https://data.ecmwf.int/forecasts'];
+const [ECMWF_DATA] = ECMWF_HOSTS;
+
+// `delayHours` is how long after its start time a run comes out. `maxHours` is how far ahead it goes, or
+// a way to work that out from the run. `hosts` lists the places that serve the same files, best first.
+// A product without it has just one.
 export const PRODUCTS = {
   gfs: {
     ...noaa,
@@ -72,10 +90,9 @@ export const PRODUCTS = {
     delayHours: 4,
     maxHours: 384,
     step: hourlyThenThreeHourly,
-    fileUrl: (run, hour) => {
-      const cycle = cycleOf(run);
-      return `${NOAA_GFS}/gfs.${yyyymmdd(run)}/${cycle}/atmos/gfs.t${cycle}z.pgrb2.0p25.f${pad(hour, 3)}`;
-    },
+    fileUrl: (run, hour) => gfsFile(run, hour, '0p25'),
+    // Only every third hour has the thinned files.
+    thinUrl: (run, hour, thin) => (hour % 3 === 0 && GFS_THINNED[thin] ? gfsFile(run, hour, GFS_THINNED[thin]) : null),
   },
   wave: {
     ...noaa,
@@ -117,15 +134,17 @@ export const PRODUCTS = {
   },
   ecmwf: {
     ...ecmwf,
+    hosts: ECMWF_HOSTS,
     label: 'ECMWF IFS',
-    cycleHours: 12,
-    delayHours: 8,
-    maxHours: 144,
-    step: everyHours(3),
+    cycleHours: 6,
+    delayHours: 7, // the 0 and 12 UTC runs can take 40 minutes more, and an older one stands in until then
+    maxHours: (run) => (new Date(run).getUTCHours() % 12 === 0 ? 360 : 144),
+    step: threeThenSixHourly,
     fileUrl: (run, hour) => `${ECMWF_DATA}/${yyyymmdd(run)}/${cycleOf(run)}z/ifs/0p25/oper/${yyyymmddhh(run)}0000-${hour}h-oper-fc.grib2`,
   },
   aifs: {
     ...ecmwf,
+    hosts: ECMWF_HOSTS,
     label: 'ECMWF AIFS',
     cycleHours: 6,
     delayHours: 7,
@@ -134,6 +153,8 @@ export const PRODUCTS = {
     fileUrl: (run, hour) => `${ECMWF_DATA}/${yyyymmdd(run)}/${cycleOf(run)}z/aifs-single/0p25/oper/${yyyymmddhh(run)}0000-${hour}h-oper-fc.grib2`,
   },
 };
+
+const lastHour = ({ maxHours }, run) => (typeof maxHours === 'function' ? maxHours(run) : maxHours);
 
 // Runs to try for a wanted time, newest first. Each candidate is that run's forecast hour nearest
 // the wanted time. Older runs are fallbacks for when a file hasn't appeared yet.
@@ -144,7 +165,7 @@ export function candidates(product, wantedTime, now = Date.now(), count = 4) {
   let run = Math.floor((now - product.delayHours * HOUR) / cycle) * cycle;
   for (let i = 0; i < count; i++, run -= cycle) {
     const hour = product.step(Math.max(minHours, (wantedTime - run) / HOUR));
-    if (hour < minHours || hour > product.maxHours) continue;
+    if (hour < minHours || hour > lastHour(product, run)) continue;
     list.push({ run, hour, validTime: run + hour * HOUR });
   }
   return list;
@@ -157,3 +178,37 @@ export function fieldHour(product, hour, field) {
   if (field.nextSix !== undefined) return (Math.floor(hour / 6) + 1 + field.nextSix) * 6;
   return product.step(hour + (field.lead ?? 0));
 }
+
+// What a load fails with when no run reaches far enough ahead. Asking again won't change that.
+export const ENDS_SOONER = 'No forecast run covers this time';
+
+// The hour nearest this one from which every total covers exactly the time it promises. Files get
+// further apart along a forecast, so "the next 6 hours" can't start at every one of them.
+function hourForTotals(product, hour, fields) {
+  const leads = fields.flatMap(({ lead }) => lead ?? []);
+  const exists = (h) => h > 0 && product.step(h) === h;
+  const fits = (h) => exists(h) && leads.every((lead) => exists(h + lead));
+  const near = [0, 1, -1, 2, -2, 3, -3].map((shift) => hour + shift);
+  return leads.length > 0 ? near.find(fits) ?? hour : hour;
+}
+
+// The candidates that have everything a set of fields needs. A 7-day total, say, needs a run that
+// goes on for 7 more days.
+export const runsFor = (product, fields, wantedTime, now) => candidates(product, wantedTime, now)
+  .map(({ run, hour }) => ({ run, hour: hourForTotals(product, hour, fields) }))
+  .map(({ run, hour }) => ({ run, hour, validTime: run + hour * HOUR }))
+  .filter(({ run, hour }) => fields.every((field) => fieldHour(product, hour, field) <= lastHour(product, run)));
+
+// The forecast hour of the file before this one.
+export function previousHour(product, hour) {
+  let before = hour - 1;
+  while (product.step(before) !== before) before -= 1;
+  return before;
+}
+
+// The forecast hour an average or running total counts from. NOAA's index says so for averages.
+// Sunshine only gives its end, but it restarts with them, every 6 hours.
+export const windowStart = (time, hour) => Number(/^(\d+)-\d+ hour/.exec(time)?.[1] ?? Math.floor((hour - 1) / 6) * 6);
+
+// The same file on another of the product's hosts.
+export const onHost = ({ hosts }, url, host) => (host ? url.replace(hosts[0], host) : url);

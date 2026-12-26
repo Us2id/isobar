@@ -120,6 +120,11 @@ export class CycloneLayer {
 const IEM = 'https://mesonet.agron.iastate.edu';
 const MIN_ZOOM = 4;
 const MAX_NETWORKS = 8;
+// Reports are kept for a little less than the shortest time between checks, which varies by a tenth,
+// so that every check finds something to ask for.
+const REPORTS_EVERY = { intervalMs: 10 * 60_000, retryMs: 3 * 60_000 };
+const REPORTS_KEEP_MS = 8 * 60_000;
+const REPORTS_RETRY_MS = 2 * 60_000;
 
 export function flightCategory(props) {
   const visibility = props.vsby;
@@ -152,7 +157,7 @@ export class AirportLayer {
     this.map.attributionControl.addAttribution(this.attribution);
     this.map.on('moveend', this.refreshSoon);
     this.onStatus({ state: 'loading' });
-    this.stopLoop = repeatWhileVisible(() => this.refresh(), { intervalMs: 10 * 60_000, retryMs: 3 * 60_000 });
+    this.stopLoop = repeatWhileVisible(() => this.refresh(), REPORTS_EVERY);
   }
 
   stop() {
@@ -184,8 +189,22 @@ export class AirportLayer {
     });
   }
 
+  // A country whose reports don't load keeps its old ones, and is asked again in a few minutes.
+  async loadNetwork({ id }) {
+    try {
+      const response = await fetch(`${IEM}/api/1/currents.geojson?network=${id}`, { signal: AbortSignal.timeout(30_000) });
+      if (!response.ok) throw new Error(`IEM returned ${response.status}`);
+      const { features = [] } = await response.json();
+      this.loaded.set(id, { at: Date.now(), features });
+    } catch (error) {
+      this.loaded.set(id, { at: Date.now() - REPORTS_KEEP_MS + REPORTS_RETRY_MS, features: this.loaded.get(id)?.features ?? [], problem: error });
+      throw error;
+    }
+  }
+
   async refresh() {
     if (!this.active) return;
+    let failure = null;
     try {
       await this.ensureNetworks();
       if (this.map.getZoom() < MIN_ZOOM) {
@@ -198,23 +217,22 @@ export class AirportLayer {
         this.onStatus({ state: 'outside', message: 'Zoom in to see airports.' });
         return;
       }
-      const stale = Date.now() - 10 * 60_000;
+      const stale = Date.now() - REPORTS_KEEP_MS;
       const wanted = visible.filter((network) => (this.loaded.get(network.id)?.at ?? 0) < stale).slice(0, MAX_NETWORKS);
-      await Promise.all(wanted.map(async (network) => {
-        const response = await fetch(`${IEM}/api/1/currents.geojson?network=${network.id}`, { signal: AbortSignal.timeout(30_000) });
-        if (!response.ok) throw new Error(`IEM returned ${response.status}`);
-        const { features = [] } = await response.json();
-        this.loaded.set(network.id, { at: Date.now(), features });
-      }));
+      const replies = await Promise.allSettled(wanted.map((network) => this.loadNetwork(network)));
       if (!this.active) return;
+      failure = replies.find(({ status }) => status === 'rejected')?.reason;
+      const problems = visible.map(({ id }) => this.loaded.get(id)?.problem).filter(Boolean);
+      if (problems.length > 0 && problems.length === visible.length) throw problems[0];
       this.draw(visible);
       const missing = visible.some((network) => !this.loaded.has(network.id));
       if (missing) this.refreshSoon();
-      this.onStatus({ state: 'ok', checkedAt: Date.now() });
+      this.onStatus({ state: 'ok', checkedAt: Date.now(), note: problems.length > 0 ? 'Some airports are missing' : null });
     } catch (error) {
       if (this.active) this.onStatus({ state: 'error', message: "Can't reach the airport feed. Retrying." });
       throw error;
     }
+    if (failure) throw failure; // so that the next try comes sooner
   }
 
   // The stations with a report in these networks.
@@ -271,7 +289,9 @@ export class AirportLayer {
 }
 
 // ---- Natural events, from NASA EONET ----
-const EONET = 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=500';
+// NASA leaves events "open" long after they end: half of them hadn't changed for nearly two years when
+// this was checked. So only the ones with news in the last two weeks are shown.
+const EONET = 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=14';
 const EVENT_COLORS = { wildfires: '#ff6a2b', volcanoes: '#ff3b3b', severeStorms: '#c77dff', floods: '#4f9dff', seaLakeIce: '#cfe6ff', earthquakes: '#ffd84a', landslides: '#b98a46', drought: '#d9b36a', dustHaze: '#d9c27a', manmade: '#ffffff', snow: '#ffffff', tempExtremes: '#ff9c8f', waterColor: '#3fd0c0' };
 
 export class EventLayer {
@@ -302,7 +322,7 @@ export class EventLayer {
       const { events = [] } = await response.json();
       if (!this.active) return;
       this.draw(this.pointsFrom(events));
-      this.onStatus({ state: 'ok', checkedAt: Date.now(), note: `${events.length} open events` });
+      this.onStatus({ state: 'ok', checkedAt: Date.now(), note: `${events.length} event${events.length === 1 ? '' : 's'} with news in the last 2 weeks` });
     } catch (error) {
       if (this.active) this.onStatus({ state: 'error', message: "Can't reach NASA EONET. Retrying." });
       throw error;

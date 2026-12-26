@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  loadAlertsAt, loadForecast, normalizeAlerts, nwsDays, nwsHours, openMeteoDays, openMeteoHours,
-  parseNwsWindSpeed, roundCoordinate, tidyAlertText, wmoSummary,
+  afterAlertCheck, afterForecastCheck, describeDay, loadAlertsAt, loadForecast, normalizeAlerts, nwsDays, nwsHours, openMeteoDays,
+  openMeteoHours, parseNwsWindSpeed, roundCoordinate, skySummary, tidyAlertText, wmoSummary,
 } from '../js/forecast.js';
 import { compassToDegrees, defaultSystem, degreesToCompass, describeWind, fullSpeed, fullTemp } from '../js/units.js';
 
@@ -80,19 +80,24 @@ test('shows at most seven days', () => {
 const OPEN_METEO = {
   timezone: 'Asia/Kolkata',
   hourly: {
-    time: [1793903400, 1793907000],
-    temperature_2m: [29.1, 28.8],
-    precipitation_probability: [10, null],
-    wind_speed_10m: [2.17, 1.85],
-    wind_direction_10m: [345, 358],
-    weather_code: [0, 61],
-    is_day: [0, 1],
+    time: [1793903400, 1793907000, 1793910600],
+    temperature_2m: [29.1, 28.8, 28.5],
+    precipitation_probability: [10, null, 60],
+    precipitation: [0, 0, 0.4],
+    cloud_cover: [5, 60, 100],
+    wind_speed_10m: [2.17, 1.85, 1.6],
+    wind_direction_10m: [345, 358, 2],
+    weather_code: [0, 2, 61],
+    is_day: [0, 1, 1],
   },
   daily: {
     time: [1793903400, 1793989800],
     weather_code: [3, 95],
     temperature_2m_max: [36.1, 35],
     temperature_2m_min: [26.4, 26.2],
+    precipitation_sum: [0, 12.4],
+    precipitation_probability_max: [5, 90],
+    cloud_cover_mean: [92, 95],
   },
 };
 
@@ -103,14 +108,57 @@ test('turns Open-Meteo data into the common shape', () => {
   assert.equal(hours[0].tempC, 29.1);
   assert.equal(hours[0].summary, 'Clear');
   assert.equal(hours[0].isDay, false);
-  assert.equal(hours[1].rainPercent, 0);
-  assert.equal(hours[1].summary, 'Light rain');
+  assert.equal(hours[0].rainPercent, 0, 'a missing chance counts as none');
   assert.equal(hours[1].isDay, true);
   const days = openMeteoDays(OPEN_METEO.daily, 'Asia/Kolkata');
   assert.equal(days[0].label, 'Today');
   assert.equal(days[0].highC, 36.1);
   assert.equal(days[1].summary, 'Thunderstorms');
   assert.equal(days[1].label.length > 0, true);
+});
+
+test('gives each hour the rain that falls during it, which Open-Meteo reports at its end', () => {
+  const hours = openMeteoHours(OPEN_METEO.hourly);
+  assert.equal(hours[1].summary, 'Light rain');
+  assert.equal(hours[1].rainPercent, 60);
+  assert.equal(hours[2].summary, 'Cloudy', 'the rain before this hour is not repeated in it');
+});
+
+test('names rain only when some falls, but never leaves out thunder', () => {
+  const base = { ...OPEN_METEO.hourly, cloud_cover: [100, 100, 100] };
+  const said = (code, mm) => openMeteoHours({ ...base, weather_code: [3, code, 3], precipitation: [0, mm, 0] })[0].summary;
+  assert.equal(said(61, 0), 'Cloudy');
+  assert.equal(said(61, 0.1), 'Light rain');
+  assert.equal(said(71, 0), 'Cloudy');
+  assert.equal(said(95, 0), 'Thunderstorms');
+  const daily = { ...OPEN_METEO.daily, weather_code: [61, 61], precipitation_sum: [0, 0.6], cloud_cover_mean: [50, 95] };
+  assert.deepEqual(openMeteoDays(daily, 'UTC').map((day) => day.summary), ['Partly cloudy', 'Light rain']);
+});
+
+test('puts cloud cover into words', () => {
+  assert.deepEqual([0, 20, 50, 90, null].map(skySummary), ['Clear', 'Mostly clear', 'Partly cloudy', 'Cloudy', 'Not available']);
+});
+
+test('describes a day with its rain chance and amount', () => {
+  assert.equal(describeDay({ summary: 'Light rain', rainPercent: 73, rainMm: 0.63 }, 'metric'), 'Light rain, 73% chance, 0.6 mm');
+  assert.equal(describeDay({ summary: 'Light rain', rainPercent: 73, rainMm: 0.1 }, 'imperial'), 'Light rain, 73% chance, under 0.01 in');
+  assert.equal(describeDay({ summary: 'Cloudy', rainPercent: 50, rainMm: 0 }, 'metric'), 'Cloudy, 50% chance of rain or snow');
+  assert.equal(describeDay({ summary: 'Clear', rainPercent: 5, rainMm: 0 }, 'metric'), 'Clear');
+  assert.equal(describeDay({ summary: 'Light rain', rainPercent: 0, rainMm: 0.2 }, 'metric'), 'Light rain, 0.2 mm', 'a chance of 0% beside real rain only confuses');
+  assert.equal(describeDay({ summary: 'Slight chance rain showers', rainPercent: 20, rainMm: null }, 'imperial'), 'Slight chance rain showers (20%)');
+  assert.equal(describeDay({ summary: 'Sunny', rainPercent: 0, rainMm: null }, 'imperial'), 'Sunny');
+});
+
+test('keeps the rain chance of a night apart from the words for its day', () => {
+  const chance = (value) => ({ probabilityOfPrecipitation: { value } });
+  const said = (words, day, night) => {
+    const [row] = nwsDays([{ ...period('Monday', true, 50, words), ...chance(day) }, { ...period('Monday Night', false, 32, 'Heavy Rain'), ...chance(night) }]);
+    return describeDay(row, 'imperial');
+  };
+  assert.equal(said('Slight Chance Rain Showers', 20, 95), 'Slight chance rain showers (20%), 95% at night');
+  assert.equal(said('Sunny', 0, 70), 'Sunny, 70% chance of rain or snow at night');
+  assert.equal(said('Rain Showers', 80, 40), 'Rain showers, 80% chance');
+  assert.equal(said('Sunny', 0, null), 'Sunny');
 });
 
 test('names weather codes, with a safe answer for unknown ones', () => {
@@ -287,6 +335,24 @@ test('tells "no alerts", "not covered" and "could not check" apart', async () =>
   assert.equal(outage.state, 'failed');
   const offline = await loadAlertsAt(39.7, -97.1, { fetchImpl: async () => { throw new TypeError('Failed to fetch'); } });
   assert.equal(offline.state, 'failed');
+});
+
+test('a forecast already on screen is only replaced by a better one', () => {
+  const official = { state: 'ready', data: { source: 'nws', hours: [1] }, loadedAt: 1000 };
+  const standIn = { source: 'open-meteo', nwsFailed: true };
+  assert.equal(afterForecastCheck(official, null, 5000), official, 'nothing came back');
+  assert.equal(afterForecastCheck(official, standIn, 5000), official, 'NWS had a problem, and Open-Meteo stood in');
+  const newer = { source: 'nws', hours: [2] };
+  assert.deepEqual(afterForecastCheck(official, newer, 5000), { state: 'ready', data: newer, loadedAt: 5000 });
+  assert.deepEqual(afterForecastCheck({ state: 'loading' }, standIn, 5000), { state: 'ready', data: standIn, loadedAt: 5000 }, 'but it is better than nothing');
+  assert.deepEqual(afterForecastCheck({ state: 'loading' }, null, 5000), { state: 'failed' });
+});
+
+test('a failed recheck keeps the last good answer, marked as old', () => {
+  const warning = { state: 'ready', alerts: [{ id: 'a' }], checkedAt: 1000 };
+  assert.deepEqual(afterAlertCheck(warning, { state: 'failed', alerts: [] }, 5000), { ...warning, recheckFailed: true });
+  assert.deepEqual(afterAlertCheck({ ...warning, recheckFailed: true }, { state: 'ready', alerts: [] }, 9000), { state: 'ready', alerts: [], checkedAt: 9000 });
+  assert.equal(afterAlertCheck({ state: 'loading' }, { state: 'failed', alerts: [] }, 5000).state, 'failed', 'a first check that fails has nothing to keep');
 });
 
 test('only asks for real alerts, not tests', async () => {

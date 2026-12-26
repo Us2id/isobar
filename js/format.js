@@ -18,12 +18,15 @@ export const formatHour = (time, { timeZone, locale } = {}) =>
 export const formatWeekday = (time, { timeZone, locale, style = 'long' } = {}) =>
   new Intl.DateTimeFormat(locale, { weekday: style, timeZone }).format(time);
 
-// Just the hour when it's today, with the weekday otherwise.
+// Just the hour when it's today, with the weekday when it's less than a week away. A weekday alone
+// would be ambiguous beyond that, so the date joins it.
 export function formatForecastTime(time, now, { timeZone, locale } = {}) {
-  const day = (t) => new Intl.DateTimeFormat('en-CA', { timeZone, dateStyle: 'short' }).format(t);
-  const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone }).format(time);
-  if (day(time) === day(now)) return clock;
-  return `${new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone }).format(time)} ${clock}`;
+  const calendar = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const daysAway = Math.round((Date.parse(calendar.format(time)) - Date.parse(calendar.format(now))) / (24 * 60 * MINUTE));
+  const clock = formatClock(time, { timeZone, locale });
+  if (daysAway === 0) return clock;
+  const day = Math.abs(daysAway) < 7 ? { weekday: 'short' } : { weekday: 'short', month: 'short', day: 'numeric' };
+  return `${new Intl.DateTimeFormat(locale, { ...day, timeZone }).format(time)} ${clock}`;
 }
 
 export function hourInZone(time, timeZone) {

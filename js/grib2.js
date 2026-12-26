@@ -154,15 +154,19 @@ function unpackComplex(d, s5, count, bits, reference, binaryScale, decimalScale)
   return out;
 }
 
+// How long the section starting at p is. Following the lengths in a message that's cut short would
+// otherwise go on forever.
+function sectionLength(bytes, p) {
+  const length = u32(bytes, p);
+  if (!(length >= 5 && p + length <= bytes.length)) throw new Error('This message is cut short or damaged');
+  return length;
+}
+
 // How the data is packed, so a caller can load the JPEG 2000 decoder only when it's needed.
 export function dataTemplate(bytes) {
   let p = 16;
-  while (p < bytes.length) {
-    const length = u32(bytes, p);
-    if (bytes[p + 4] === 5) return u16(bytes, p + 9);
-    p += length;
-  }
-  throw new Error('No data section found');
+  while (bytes[p + 4] !== 5) p += sectionLength(bytes, p);
+  return u16(bytes, p + 9);
 }
 
 function fromIntegers(integers, count, reference, binaryScale, decimalScale) {
@@ -176,7 +180,7 @@ export function decodeGrib2(bytes, { jpeg2000 } = {}) {
   const sec = {};
   let p = 16;
   while (!(bytes[p] === 55 && bytes[p + 1] === 55 && bytes[p + 2] === 55 && bytes[p + 3] === 55)) {
-    const length = u32(bytes, p);
+    const length = sectionLength(bytes, p);
     sec[bytes[p + 4]] = bytes.subarray(p, p + length);
     p += length;
   }

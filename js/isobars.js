@@ -1,5 +1,7 @@
 // Lines of equal pressure with H and L marks, drawn from the forecast pressure field.
+import { LatestLoad } from './jobs.js';
 import { repeatWhileVisible } from './schedule.js';
+import { loadProblem } from './status.js';
 
 const INTERVAL_HPA = 4;
 const THIN = 4; // 1° is plenty for smooth lines, and far quicker to trace
@@ -71,8 +73,8 @@ export function pressureCenters(grid, values, radius = 8) {
 export class IsobarLayer {
   constructor(map, service, { getModel, getTime, onStatus, pane, attribution }) {
     Object.assign(this, { map, service, getModel, getTime, onStatus, pane, attribution });
+    this.loads = new LatestLoad(service);
     this.group = null;
-    this.token = 0;
   }
 
   start() {
@@ -84,7 +86,7 @@ export class IsobarLayer {
 
   stop() {
     this.active = false;
-    this.token += 1;
+    this.loads.cancel();
     this.stopLoop?.();
     this.map.attributionControl.removeAttribution(this.attribution);
     if (this.group) this.map.removeLayer(this.group);
@@ -96,19 +98,23 @@ export class IsobarLayer {
     if (this.active) this.refresh().catch(() => {});
   }
 
+  // Fetches what another time will need, without showing it.
+  prefetch(time, signal) {
+    return this.service.load('mslp', this.getModel(), time, THIN, signal);
+  }
+
   async refresh() {
-    const token = ++this.token;
+    if (!this.result) this.onStatus({ state: 'loading' });
     try {
-      const result = await this.service.load('mslp', this.getModel(), this.getTime(), THIN);
-      if (token !== this.token) return;
+      const result = await this.loads.get('mslp', this.getModel(), this.getTime(), THIN);
+      if (!result) return;
       if (result !== this.result) {
         this.result = result;
         this.draw();
       }
       this.onStatus({ state: 'ok', validTime: result.validTime, source: result.product });
     } catch (error) {
-      if (token !== this.token) return;
-      this.onStatus({ state: 'error', message: "Can't load pressure data. Retrying.", dataTime: this.result?.validTime });
+      this.onStatus(loadProblem(error, "Can't load pressure data. Retrying.", this.result?.validTime));
       throw error;
     }
   }

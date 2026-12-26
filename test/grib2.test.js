@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decodeGrib2 } from '../js/grib2.js';
+import { dataTemplate, decodeGrib2 } from '../js/grib2.js';
 import { complexPacked, simplePacked } from './helpers/grib-encode.js';
 
 const closeTo = (actual, expected, tolerance = 1e-3) => {
@@ -74,6 +74,17 @@ test('reads a whole group marked missing, which takes no bits', () => {
   const bytes = complexPacked({ nx: 4, ny: 2 }, series, { order: 1, groups: [3, 3, 2], missingManagement: 1 });
   const values = [...decodeGrib2(bytes).values];
   assert.deepEqual(values.map((v) => (Number.isNaN(v) ? null : v)), series);
+});
+
+test('stops with an error on a message that is cut short, rather than never ending', () => {
+  const whole = simplePacked({ nx: 5, ny: 1 }, [10, 20, 30, 40, 50], { bits: 8 });
+  assert.equal(dataTemplate(whole), 0);
+  for (const length of [whole.length - 1, whole.length - 4, whole.length >> 1, 20, 0]) {
+    assert.throws(() => decodeGrib2(whole.slice(0, length)), /cut short/, `${length} of ${whole.length} bytes`);
+  }
+  const page = new TextEncoder().encode('<html><body>Service unavailable</body></html>'.repeat(5));
+  assert.throws(() => dataTemplate(page), /cut short/);
+  assert.throws(() => decodeGrib2(page), /cut short/);
 });
 
 test('refuses formats it cannot read instead of returning wrong numbers', () => {

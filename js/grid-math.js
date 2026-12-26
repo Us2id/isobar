@@ -57,4 +57,40 @@ export function sampleGrid(grid, values, lat, lng) {
   return weight > 0.5 ? sum / weight : NaN;
 }
 
+// The value at the nearest grid point, for kinds of things, like rain or snow, which have no average.
+export function sampleNearest(grid, values, lat, lng) {
+  const j = Math.round((grid.la1 - lat) / grid.dy);
+  if (!(j >= 0 && j < grid.ny)) return NaN;
+  const i = Math.round((((lng - grid.lo1) % 360 + 360) % 360) / grid.dx);
+  if (i >= grid.nx && !isGlobal(grid)) return NaN;
+  return values[j * grid.nx + (i % grid.nx)];
+}
+
+// A compass direction at a point. As plain numbers 350° and 10° average to 180°, which is the opposite
+// way, so this averages them as arrows instead.
+const arrows = new WeakMap();
+export function sampleDirection(grid, values, lat, lng) {
+  let parts = arrows.get(values);
+  if (!parts) {
+    parts = { sin: values.map((x) => Math.sin((x * Math.PI) / 180)), cos: values.map((x) => Math.cos((x * Math.PI) / 180)) };
+    arrows.set(values, parts);
+  }
+  const east = sampleGrid(grid, parts.sin, lat, lng);
+  const north = sampleGrid(grid, parts.cos, lat, lng);
+  return ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
+}
+
+// What happened between two files, worked out from figures that both count from the same earlier
+// start. NOAA's averages and running totals restart every 6 hours, so one on its own can describe
+// anything from the last hour to the last six.
+//   'average'  the average between hours a and b, from the averages over the first a and first b hours
+//   'total'    the amount added between hours a and b, per hour
+export function sinceBefore(kind, values, before, a, b) {
+  const grow = kind === 'average' ? b : 1;
+  const shrink = kind === 'average' ? a : 1;
+  const out = new Float32Array(values.length);
+  for (let i = 0; i < out.length; i++) out[i] = (values[i] * grow - (before ? before[i] * shrink : 0)) / (b - a);
+  return out;
+}
+
 export const fromDegrees = (u, v) => ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;

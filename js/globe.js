@@ -95,9 +95,9 @@ const paintedFields = new Map();
 let fieldSerial = 0;
 let paintTurn = Promise.resolve();
 
-export function addPaintedField(grid, lookup, nearest) {
+export function addPaintedField(grid, lookup, sample) {
   const key = `field${++fieldSerial}`;
-  paintedFields.set(key, { grid, lookup, nearest });
+  paintedFields.set(key, { grid, lookup, sample });
   return key;
 }
 
@@ -114,7 +114,7 @@ async function loadFieldTile({ url }, { signal }) {
   // Above zoom 6 the grid is far coarser than the screen, so a smaller tile looks the same.
   const size = Number(z) >= 6 ? 128 : 256;
   const rgba = new Uint8ClampedArray(size * size * 4);
-  paintTile(rgba, size, { x: Number(x), y: Number(y), z: Number(z) }, field.grid, field.grid.values, field.lookup, field.nearest);
+  paintTile(rgba, size, { x: Number(x), y: Number(y), z: Number(z) }, field.grid, field.grid.values, field.lookup, field.sample);
   return { data: encodePng(rgba, size, size).buffer };
 }
 
@@ -168,6 +168,7 @@ export class GlobeTiles extends Emitter {
   constructor(template, { tileSize = 256, maxzoom = 22, bounds, pane, opacity = 1, attribution } = {}) {
     super();
     Object.assign(this, { template: tileTemplate(template), tileSize, maxzoom, bounds, pane, opacity, attribution });
+    this.templates = new Map(); // by source id
     this.shown = null;
     this.coming = null;
     this.removed = false;
@@ -187,6 +188,7 @@ export class GlobeTiles extends Emitter {
     const { map } = this.globe;
     const id = `tiles-${++serial}`;
     this.fire('loading');
+    this.templates.set(id, this.template);
     map.addSource(id, {
       type: 'raster',
       tiles: [this.template],
@@ -198,7 +200,8 @@ export class GlobeTiles extends Emitter {
       id,
       type: 'raster',
       source: id,
-      paint: { 'raster-opacity': this.shown ? 0 : this.opacity, 'raster-fade-duration': 0 },
+      // Without its own transition of zero, the map would fade new tiles in after the old ones are gone.
+      paint: { 'raster-opacity': this.shown ? 0 : this.opacity, 'raster-opacity-transition': { duration: 0 }, 'raster-fade-duration': 0 },
     }, slotId(this.pane));
     this.globe.watchTiles(id, this);
     if (this.coming) this.drop(this.coming);
@@ -207,11 +210,15 @@ export class GlobeTiles extends Emitter {
     this.pendingLoad = true;
   }
 
+  // Fires 'dropped' once nothing on the map uses a template any more.
   drop(id) {
     const { map } = this.globe;
     this.globe.unwatchTiles(id);
     map.removeLayer(id);
     map.removeSource(id);
+    const template = this.templates.get(id);
+    this.templates.delete(id);
+    if (![...this.templates.values()].includes(template)) this.fire('dropped', { template });
   }
 
   // From the map: one tile arrived or failed, or everything on screen is done.

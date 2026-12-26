@@ -1,5 +1,12 @@
 // Turns a grid of values into the pixels of one map tile. No browser APIs, so the tests can run it.
-import { sampleGrid } from './grid-math.js';
+import { sampleDirection, sampleGrid, sampleNearest } from './grid-math.js';
+
+// How to read a field between its grid points. The colors and the readout both go through this, so
+// they can't disagree.
+export function samplerFor({ categories, unit }) {
+  if (categories) return sampleNearest;
+  return unit === 'direction' ? sampleDirection : sampleGrid;
+}
 
 const MERCATOR_LIMIT = Math.PI;
 
@@ -21,7 +28,7 @@ export function tileLongitudes(x, z, size) {
 }
 
 // Fills an RGBA pixel array for one map tile. Pixels with no data stay transparent.
-export function paintTile(rgba, size, { x, y, z }, grid, values, lookup, nearest = false) {
+export function paintTile(rgba, size, { x, y, z }, grid, values, lookup, sample = sampleGrid) {
   const lats = tileLatitudes(y, z, size);
   const lngs = tileLongitudes(x, z, size);
   const { min, max, scale, rgba: table } = lookup;
@@ -30,14 +37,7 @@ export function paintTile(rgba, size, { x, y, z }, grid, values, lookup, nearest
   for (let row = 0; row < size; row++) {
     const lat = lats[row];
     for (let column = 0; column < size; column++, out += 4) {
-      let value;
-      if (nearest) {
-        const j = Math.round((grid.la1 - lat) / grid.dy);
-        const i = Math.round((((lngs[column] - grid.lo1) % 360 + 360) % 360) / grid.dx) % grid.nx;
-        value = j >= 0 && j < grid.ny ? values[j * grid.nx + i] : NaN;
-      } else {
-        value = sampleGrid(grid, values, lat, lngs[column]);
-      }
+      const value = sample(grid, values, lat, lngs[column]);
       if (value !== value) continue;
       const clamped = value < min ? min : value > max ? max : value;
       const slot = Math.round((clamped - min) * scale);

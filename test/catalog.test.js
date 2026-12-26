@@ -8,12 +8,12 @@ import { buildLookup, legendGradient, legendLabels, RAMPS } from '../js/palettes
 import { PRODUCTS } from '../js/sources.js';
 import { flightCategory } from '../js/points-layers.js';
 import { formatNumber, formatValue, SYSTEMS, unitLabel } from '../js/units.js';
-import { paintTile, tileLatitudes, tileLongitudes } from '../js/field-paint.js';
+import { paintTile, samplerFor, tileLatitudes, tileLongitudes } from '../js/field-paint.js';
 import { adaptStyle, PLACE_LADDER, splitStyle, tunePlaceLabels } from '../js/basemap.js';
-import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp } from '../js/gibs-day.js';
+import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp, timesToTry } from '../js/gibs-day.js';
 import { geocoderResults, parseCoordinates } from '../js/search.js';
 import { describeOffset, timelineSteps } from '../js/timeline.js';
-import { summarize, SECTIONS } from '../js/point-data.js';
+import { hourlyFrom, summarize, SECTIONS } from '../js/point-data.js';
 
 const groupIds = new Set(FIELD_GROUPS.map((group) => group.id));
 const noaaLevel = /./;
@@ -183,6 +183,25 @@ test('paints the color for each value, and leaves gaps clear', () => {
   assert.ok(painted > 0 && clear > 0);
 });
 
+test('nothing reads a NOAA figure that restarts every 6 hours as if it did not', () => {
+  const unexplained = FIELDS.flatMap((entry) => Object.values(entry.sources).flatMap((source) => source.fields
+    .filter(({ v, t, recent, nextSix }) => (t === 'ave' || t === 'acc' || v === 'SUNSD') && !recent && nextSix === undefined)
+    .map(() => entry)));
+  assert.deepEqual(unexplained.map(({ id }) => id).sort(), ['albedo', 'cloudtop']);
+  for (const { about } of unexplained) assert.match(about, /averaged over up to 6 hours/);
+});
+
+test('never averages compass directions or kinds of rain as numbers', () => {
+  const grid = { nx: 4, ny: 2, dx: 90, dy: 10, la1: 10, lo1: 0 };
+  const between = (id, a, b) => samplerFor(fieldById(id))(grid, Float32Array.from([a, b, 0, 0, a, b, 0, 0]), 5, 44);
+  for (const entry of FIELDS.filter(({ unit }) => unit === 'direction')) {
+    const value = between(entry.id, 350, 10);
+    assert.ok(value > 340 || value < 20, `${entry.id}: ${value}`);
+  }
+  assert.equal(between('ptype', 1, 3), 1, 'rain beside freezing rain is not snow');
+  assert.ok(Math.abs(between('t2m', 10, 20) - 14.9) < 0.1);
+});
+
 test('traces contour lines where a field crosses the level', () => {
   const grid = { nx: 4, ny: 2, dx: 1, dy: 1, la1: 1, lo1: 0 };
   const values = Float32Array.from([0, 10, 10, 0, 0, 10, 10, 0]);
@@ -261,6 +280,22 @@ test('summarizes a reading for this hour and the next day', () => {
   assert.equal(summarize(times, new Array(48).fill(null), null, start * 1000), null, 'no readings means nothing to show');
 });
 
+test('gives each hour the rain and sun that belong to it, as the forecast tab does', () => {
+  const hour = 1793916000;
+  const time = Array.from({ length: 48 }, (_, i) => hour + i * 3600);
+  // Rain fell between hours 5 and 6, which Open-Meteo reports at 6.
+  const rain = time.map((_, i) => (i === 6 ? 4 : 0));
+  const cape = time.map((_, i) => (i === 6 ? 900 : 0));
+  const at = (h, variable, values) => summarize(time, hourlyFrom(SECTIONS.weather, variable, { [variable]: values }), undefined, (hour + (h + 0.5) * 3600) * 1000).now;
+  assert.deepEqual([4, 5, 6].map((h) => at(h, 'rain', rain)), [0, 4, 0]);
+  assert.deepEqual([5, 6].map((h) => at(h, 'cape', cape)), [0, 900], 'readings for one moment stay where they are');
+  for (const section of Object.values(SECTIONS)) {
+    const variables = section.rows.map(([, variable]) => variable);
+    assert.deepEqual((section.hourBefore ?? []).filter((variable) => !variables.includes(variable)), []);
+  }
+  assert.ok(!SECTIONS.air.hourBefore, "the air quality service's UV index is for the moment itself");
+});
+
 test('every point reading names a unit that can be shown', () => {
   for (const section of Object.values(SECTIONS)) {
     for (const [label, variable, unit] of section.rows) {
@@ -288,6 +323,53 @@ test('NASA layers that come out often show the image before the newest', () => {
   assert.equal(isDailyStamp('2026-11-06T13:11:52Z'), false);
   assert.equal(isDailyStamp(null), false);
   assert.equal(dayBefore('2026-11-01T00:00:00Z'), '2026-10-31');
+});
+
+test('notices a satellite that has stopped, allowing for how often each layer comes out', () => {
+  const now = Date.UTC(2026, 11, 26, 4);
+  const late = (newest, previous) => chooseGibsTime(newest, previous, now).late;
+  // Real dates from 26 December 2026. These satellites had ended.
+  assert.equal(late('2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z'), true, 'Terra, daily');
+  assert.equal(late('2026-11-02T00:00:00Z', '2026-11-01T00:00:00Z'), true, 'Suomi NPP, daily');
+  assert.equal(late('2026-11-29T00:00:00Z', '2026-11-25T00:00:00Z'), true, 'Terra with Aqua, every 4 days');
+  assert.equal(late('2026-10-24T00:00:00Z', '2026-10-16T00:00:00Z'), true, 'Suomi NPP, every 8 days');
+  // These were working normally.
+  assert.equal(late('2026-12-21T00:00:00Z', '2026-12-20T00:00:00Z'), false, 'daily, 5 days behind');
+  assert.equal(late('2026-12-03T00:00:00Z', '2026-11-25T00:00:00Z'), false, 'every 8 days');
+  assert.equal(late('2026-11-25T00:00:00Z', '2026-11-09T00:00:00Z'), false, 'every 16 days');
+  assert.equal(late('2026-08-01T00:00:00Z', '2026-07-01T00:00:00Z'), false, 'monthly, nearly 5 months behind');
+  assert.equal(late('2026-12-25T14:30:00Z'), false, 'updated through the day');
+  assert.equal(late('2026-12-24T14:30:00Z'), true);
+});
+
+test('dates a picture clearly, with its year when that is not this one', () => {
+  const said = (newest, previous, now) => describeGibsTime(chooseGibsTime(newest, previous, now), now);
+  const january = Date.UTC(2027, 0, 3);
+  assert.match(said('2026-12-30T00:00:00Z', '2026-12-29T00:00:00Z', january), /^Image from .*2026$/);
+  assert.doesNotMatch(said('2026-12-25T00:00:00Z', '2026-12-24T00:00:00Z', Date.UTC(2026, 11, 26)), /2026/);
+  assert.match(said('2026-10-01T00:00:00Z', '2026-09-01T00:00:00Z', Date.UTC(2026, 11, 26)), /^Image for .*2026$/, 'a monthly image is for the month, not one day');
+  assert.match(said('2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', Date.UTC(2026, 11, 26)), /may have stopped\.$/);
+});
+
+test('knows a midnight picture from a layer that updates through the day', () => {
+  const now = Date.UTC(2026, 11, 26, 0, 25);
+  const live = IMAGERY.filter(({ throughTheDay }) => throughTheDay).map(({ layer }) => layer);
+  assert.ok(live.includes('GOES-East_ABI_GeoColor') && live.includes('Himawari_AHI_Air_Mass') && live.includes('IMERG_Precipitation_Rate_30min'));
+  assert.ok(!live.includes('IMERG_Precipitation_Rate') && !live.includes('VIIRS_NOAA20_CorrectedReflectance_TrueColor'));
+  assert.equal(chooseGibsTime('2026-12-26T00:00:00Z', null, now, true).time, '2026-12-26T00:00:00Z');
+  assert.equal(chooseGibsTime('2026-12-26T00:00:00Z', '2026-12-25T00:00:00Z', now).time, '2026-12-25', 'a daily layer still shows the day before');
+});
+
+test('steps back in time when the newest picture is incomplete', () => {
+  const times = timesToTry('2026-12-25T19:10:00Z');
+  assert.deepEqual(times.slice(0, 3), ['2026-12-25T19:10:00Z', '2026-12-25T19:00:00Z', '2026-12-25T18:50:00Z']);
+  assert.equal(times.at(-1), '2026-12-25T18:10:00Z');
+  assert.deepEqual(timesToTry(null), [null]);
+});
+
+test('no satellite layer comes from Terra or Suomi NPP, which ended in 2026', () => {
+  const ended = IMAGERY.filter(({ kind, layer }) => kind === 'gibs' && /MODIS_Terra|MODIS_Combined_(L4|Flood)|SNPP|^OMPS_(?!NOAA2)/.test(layer));
+  assert.deepEqual(ended.map(({ layer }) => layer), []);
 });
 
 test('names and borders go above the weather, and the ground stays below', () => {

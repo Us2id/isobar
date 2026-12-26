@@ -1,7 +1,9 @@
 // Moving lines that follow a vector field: wind, or ocean currents. The lines move through one
 // forecast time and are sped up so they can be seen. leaflet-velocity draws them.
 import { fromDegrees, sampleGrid } from './grid-math.js';
+import { LatestLoad } from './jobs.js';
 import { repeatWhileVisible } from './schedule.js';
+import { loadProblem } from './status.js';
 
 const CHECK_MS = 15 * 60_000;
 const RETRY_MS = 3 * 60_000;
@@ -17,10 +19,10 @@ const withoutGaps = (values) => {
 export class FlowLayer {
   constructor(map, service, { fieldId, getModel, getTime, onStatus, pane, attribution, style, thin = 2 }) {
     Object.assign(this, { map, service, fieldId, getModel, getTime, onStatus, pane, attribution, style, thin });
+    this.loads = new LatestLoad(service);
     this.active = false;
     this.layer = null;
     this.result = null;
-    this.token = 0;
   }
 
   start() {
@@ -32,7 +34,7 @@ export class FlowLayer {
 
   stop() {
     this.active = false;
-    this.token += 1;
+    this.loads.cancel();
     this.stopLoop?.();
     this.map.attributionControl.removeAttribution(this.attribution);
     this.detach();
@@ -54,11 +56,16 @@ export class FlowLayer {
     }
   }
 
+  // Fetches what another time will need, without showing it.
+  prefetch(time, signal) {
+    return this.service.load(this.fieldId, this.getModel(), time, this.thin, signal);
+  }
+
   async refresh() {
-    const token = ++this.token;
+    if (!this.result) this.onStatus({ state: 'loading' });
     try {
-      const result = await this.service.load(this.fieldId, this.getModel(), this.getTime(), this.thin);
-      if (token !== this.token) return;
+      const result = await this.loads.get(this.fieldId, this.getModel(), this.getTime(), this.thin);
+      if (!result) return;
       if (result !== this.result) {
         this.result = result;
         if (this.layer) this.layer.setData(this.velocityData());
@@ -66,9 +73,7 @@ export class FlowLayer {
       }
       this.onStatus({ state: 'ok', validTime: result.validTime, source: result.product });
     } catch (error) {
-      if (token !== this.token) return;
-      const tooFar = /covers this time/.test(error.message);
-      this.onStatus({ state: 'error', message: tooFar ? 'This forecast ends sooner. Pick an earlier time.' : CANT_REACH, dataTime: this.result?.validTime });
+      this.onStatus(loadProblem(error, CANT_REACH, this.result?.validTime));
       throw error;
     }
   }

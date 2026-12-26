@@ -16,26 +16,31 @@ import { WmsLayer } from './wms-layer.js';
 const FIELD_MAX_ZOOM = 6;
 
 export class GlobeFieldLayer extends FieldLayer {
-  // Each new forecast time gets its own tiles. The old ones are forgotten once the new ones show.
+  painted = new Map(); // template to key
+
+  // Each forecast time gets its own tiles. The values behind them are kept for as long as the map has
+  // those tiles, because turning the globe asks for more of them.
   draw() {
-    const { grid } = this.result;
-    const key = addPaintedField(grid, this.lookup, this.entry.nearest);
-    if (this.oldKey) removePaintedField(this.oldKey);
-    this.oldKey = this.key;
-    this.key = key;
+    const key = addPaintedField(this.result.grid, this.lookup, this.sample);
+    const template = fieldTemplate(key);
+    this.painted.set(template, key);
     if (this.layer) {
-      this.layer.setUrl(fieldTemplate(key));
-    } else {
-      this.layer = new GlobeTiles(fieldTemplate(key), { tileSize: 256, maxzoom: FIELD_MAX_ZOOM, pane: this.pane, opacity: this.opacity }).addTo(this.map);
+      this.layer.setUrl(template);
+      return;
     }
+    this.layer = new GlobeTiles(template, { tileSize: 256, maxzoom: FIELD_MAX_ZOOM, pane: this.pane, opacity: this.opacity })
+      .on('dropped', (event) => this.forget(event.template))
+      .addTo(this.map);
+  }
+
+  forget(template) {
+    removePaintedField(this.painted.get(template));
+    this.painted.delete(template);
   }
 
   stop() {
     super.stop();
-    if (this.key) removePaintedField(this.key);
-    if (this.oldKey) removePaintedField(this.oldKey);
-    this.key = null;
-    this.oldKey = null;
+    for (const template of [...this.painted.keys()]) this.forget(template);
   }
 }
 

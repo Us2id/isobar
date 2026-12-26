@@ -1,5 +1,5 @@
 // Layers that arrive as finished map images: NASA GIBS, NOAA map services and RainViewer.
-import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp } from './gibs-day.js';
+import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp, timesToTry } from './gibs-day.js';
 import { repeatWhileVisible } from './schedule.js';
 
 const CHECK_MS = 30 * 60_000;
@@ -110,13 +110,18 @@ export class GibsLayer extends TileLayerBase {
   }
 
   onLoaded() {
-    if (this.dateText) this.onStatus({ state: 'ok', note: this.dateText });
+    const note = this.chosen && describeGibsTime(this.chosen);
+    if (note) this.onStatus({ state: 'ok', note, late: this.chosen.late });
     else this.onStatus({ state: 'ok', checkedAt: Date.now() });
+  }
+
+  tileAddress(time, z, y, x) {
+    return this.template(time).replace('{z}', z).replace('{y}', y).replace('{x}', x);
   }
 
   // The time NASA's own response gives for a request.
   async actualTime(time) {
-    const url = this.template(time).replace('{z}', '0').replace('{y}', '0').replace('{x}', '0');
+    const url = this.tileAddress(time, 0, 0, 0);
     let lastError;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
@@ -130,8 +135,33 @@ export class GibsLayer extends TileLayerBase {
     throw lastError;
   }
 
+  // The time of NASA's picture for a time, or null unless all four quarters of the world are there. The
+  // two times differ for a layer that comes out less often than the times asked for. Asks for headers
+  // only, so it costs next to nothing. A request that fails says nothing about the picture, so it
+  // doesn't count against it.
+  async wholeAt(time) {
+    const quarters = await Promise.all([[0, 0], [0, 1], [1, 0], [1, 1]].map(([y, x]) => fetch(this.tileAddress(time, 1, y, x), { method: 'HEAD', signal: AbortSignal.timeout(20_000) })
+      .catch(() => null)));
+    if (quarters.some((response) => response?.status === 404)) return null;
+    const answered = quarters.find((response) => response?.headers.has('layer-time-actual'));
+    return answered ? answered.headers.get('layer-time-actual') : time;
+  }
+
+  async newestWhole(newest) {
+    if (!newest || newest === this.knownWhole) return newest;
+    for (const time of timesToTry(newest)) {
+      const whole = await this.wholeAt(time);
+      if (whole) {
+        this.knownWhole = whole;
+        return whole;
+      }
+    }
+    return newest;
+  }
+
   async newest() {
     const newest = await this.actualTime('default');
+    if (this.entry.throughTheDay) return chooseGibsTime(await this.newestWhole(newest), null, Date.now(), true);
     if (!isDailyStamp(newest)) return chooseGibsTime(newest);
     if (newest !== this.knownNewest) {
       this.knownPrevious = await this.actualTime(dayBefore(newest)).catch(() => null);
@@ -158,7 +188,7 @@ export class GibsLayer extends TileLayerBase {
       throw error;
     }
     if (!this.active) return;
-    this.dateText = describeGibsTime(chosen);
+    this.chosen = chosen;
     if (!this.layer) {
       this.time = chosen.time;
       this.show();
@@ -351,7 +381,11 @@ export class RainViewerLayer {
       this.time = latest.time * 1000;
       this.showLatest();
     }
-    this.onStatus({ state: 'ok', dataTime: this.time, staleAfterMs: 40 * 60_000 });
+    this.reportAge();
+  }
+
+  reportAge() {
+    this.onStatus({ state: 'ok', dataTime: this.time, staleAfterMs: 40 * 60_000, provider: 'RainViewer' });
   }
 
   showLatest() {
@@ -407,7 +441,7 @@ export class RainViewerLayer {
     this.loop = null;
     this.map.off('movestart', this.stopOnMove);
     if (this.frame) this.frame.setOpacity(this.opacity);
-    if (this.active) this.onStatus({ state: 'ok', dataTime: this.time, staleAfterMs: 40 * 60_000 });
+    if (this.active) this.reportAge();
     this.onLoopChange?.(false);
   }
 }

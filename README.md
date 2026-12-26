@@ -20,20 +20,20 @@ The map opens as a 3D globe. A button switches to a flat map and back, and every
 | Alerts | nowCOAST and [api.weather.gov](https://www.weather.gov/documentation/services-web-api) | US |
 | Tropical cyclones | [GDACS](https://www.gdacs.org/) | World |
 | Pressure lines | NOAA GFS or ECMWF | World |
-| Ocean currents | NOAA CFS, 1° | World |
+| Ocean currents | ECMWF, 0.25° | World |
 | Airports and flight rules | [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/) METAR | World |
-| Fires and natural events | [NASA EONET](https://eonet.gsfc.nasa.gov/) | World |
+| Natural events of the last 2 weeks | [NASA EONET](https://eonet.gsfc.nasa.gov/) | World |
 
 The color layers come from two kinds of source:
 
-- **Forecast fields**, read value by value in the browser, so the map can show a number under the cursor and move through time up to 16 days ahead: [NOAA GFS](https://registry.opendata.aws/noaa-gfs-bdp-pds/), GFS Wave, GEFS Aerosols and CFS Ocean, and [ECMWF IFS and AIFS open data](https://www.ecmwf.int/en/forecasts/datasets/open-data). Reference evapotranspiration (FAO-56) and growing degree days are computed from those fields.
-- **Finished images**: [NASA GIBS](https://earthdata.nasa.gov/gibs) satellite products, and NOAA's outlooks, hazards, rainfall and river services. These can't show a number under the cursor.
+- **Forecast fields**, read value by value in the browser, so the map can show a number under the cursor and move through time up to 16 days ahead: [NOAA GFS](https://registry.opendata.aws/noaa-gfs-bdp-pds/), GFS Wave, GEFS Aerosols and CFS Ocean, and [ECMWF IFS and AIFS open data](https://www.ecmwf.int/en/forecasts/datasets/open-data), read from ECMWF's public copy on Google Cloud with its own server as the backup. Reference evapotranspiration (FAO-56) and growing degree days are computed from those fields.
+- **Finished images**: [NASA GIBS](https://earthdata.nasa.gov/gibs) satellite products, and NOAA's outlooks, hazards, rainfall and river services. These can't show a number under the cursor. NASA goes on serving the last image of a satellite that has stopped, so a layer whose newest image is far too old says so.
 
-Clicking the map shows the next 48 hours and 7 days from the National Weather Service inside the US, and from [Open-Meteo](https://open-meteo.com/) elsewhere or when NWS is down, with any active alerts for that spot. Tabs add more weather, soil and farming, air quality, sea and rivers, and a comparison of 8 forecast models.
+Clicking the map shows the next 48 hours and 7 days from the National Weather Service inside the US, and from [Open-Meteo](https://open-meteo.com/) elsewhere or when NWS is down, with any active alerts for that spot. While it's open it checks for new alerts every 3 minutes and a new forecast every half hour. Tabs add more weather, soil and farming, air quality, sea and rivers, and a comparison of 8 forecast models.
 
 The moving lines follow the forecast and are sped up so you can see them. They don't show the air or water moving live.
 
-Place names come in by importance as you zoom: major countries first, then smaller countries and capitals, then states, then cities by size, then towns and villages. `PLACE_LADDER` in `js/basemap.js` holds the zoom for each kind, and `npm run labels` (see below) measures how much of the screen they cover.
+Place names come in by importance as you zoom: major countries first, then smaller countries and capitals, then states, then cities by size, then towns and villages. `PLACE_LADDER` in `js/basemap.js` holds the zoom for each kind.
 
 Tested in Chrome, in WebKit (the engine behind Safari) and in Chrome on an Android phone emulator. Two things differ in Safari: cyclone tracks don't load, because GDACS's bot check blocks the request, so the layer says "tracks unavailable here" and still shows the storms; and the wind lines run at 30 frames a second on the flat map rather than 60.
 
@@ -51,13 +51,13 @@ Then open <http://localhost:8000>.
 
 ## Test it
 
-The tests need Node 22 or newer, with no packages to install.
+The tests need Node 20 or newer, with no packages to install.
 
 ```sh
 npm test
 ```
 
-They cover the data handling: the GRIB decoders, picking the newest run, the layer catalog and its formulas, forecast and alert parsing, fallbacks, scheduling and the chart's layout. Drawing on the map isn't covered, so check that in a browser after changing it.
+They cover the data handling: the GRIB decoders, picking the newest run, finding, sharing and cancelling downloads, the layer catalog and its formulas, forecast and alert parsing, fallbacks, scheduling and the chart's layout. They also cover how search and the time bar behave. Drawing on the map isn't covered, so check that in a browser after changing it.
 
 Two more tools download real data, so they aren't part of `npm test`:
 
@@ -66,9 +66,7 @@ npm run check-fields    # is every forecast layer's data there, and in a sensibl
 npm run cross-check     # do our values match Open-Meteo's copy of the same models?
 ```
 
-Run them when something looks off, or to find out whether a source changed its files. Add words after `npm run check-fields --` to check only the layers whose ids contain them.
-
-The label measurement counts the names on screen and the share of the screen they cover at each zoom, over four parts of the world; it was 22% at continent scale before the ladder and is 8% or less now.
+Run them when something looks off, or to find out whether a source changed its files. Add words after `npm run check-fields --` to check only the layers whose ids contain them, or after `npm run cross-check --` to run only the comparisons whose titles do.
 
 ## Publish it on GitHub Pages
 
@@ -89,7 +87,9 @@ There's no framework and no build step. What's in `js/` is exactly what the brow
 | `config.js` | Overlay sources, refresh intervals and legends. |
 | `main.js` | Connects the map, layers, controls and forecast strip. |
 | `sources.js` | Where each model's files live, which run to use, and how to read their indexes. |
-| `grid-worker.js`, `grid-service.js` | Download and unpack fields off the main thread, using HTTP range requests so only the needed part of each file comes down. |
+| `field-loader.js` | Downloads and unpacks fields, using HTTP range requests so only the needed part of each file comes down. The map and the checking tools both use it. |
+| `grid-worker.js`, `grid-service.js` | Run that off the main thread, and remember recent results. |
+| `jobs.js` | Shares a download between layers, and cancels it once none of them needs it. |
 | `grib2.js`, `aec.js`, `jpeg2000.js` | Read GRIB2 in the browser, including ECMWF's CCSDS packing and NOAA's JPEG 2000. |
 | `field-layer.js`, `field-paint.js`, `palettes.js` | Paint a field onto map tiles. |
 | `flow-layer.js`, `isobars.js`, `points-layers.js` | Moving lines, pressure lines, cyclones, airports and events. |

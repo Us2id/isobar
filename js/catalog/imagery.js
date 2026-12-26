@@ -5,8 +5,10 @@ export const IMAGERY = [];
 const LAND_ONLY = [[-60, -180], [85, 180]];
 // `timeless` is for maps that don't change day to day, like elevation. `bounds` keeps a layer from
 // asking for tiles where it has no data, which can come back as garbage.
+// Images from the GOES and Himawari satellites, and half-hourly rain, come out through the day.
 const nasa = (id, group, name, about, level, { ext = 'png', legend = null, timeless = false, bounds } = {}) => {
-  IMAGERY.push({ kind: 'gibs', id: `nasa-${id}`, layer: id, group, name, about, level, ext, legend, timeless, bounds, source: 'NASA GIBS' });
+  const throughTheDay = /_(ABI|AHI)_|_30min$/.test(id);
+  IMAGERY.push({ kind: 'gibs', id: `nasa-${id}`, layer: id, group, name, about, level, ext, legend, timeless, throughTheDay, bounds, source: 'NASA GIBS' });
 };
 // `minZoom` is for services that draw nothing when zoomed further out. `clearWhite` hides the
 // plain white some services use for "nothing to report".
@@ -31,8 +33,8 @@ nowcoastWms('sat-visible-world', V, 'Visible satellite (world)', 'Worldwide clou
 nasa('GOES-East_ABI_GeoColor', V, 'True color, Americas (GOES East)', 'Color image of the eastern Americas and Atlantic, updated through the day.', 7);
 nasa('GOES-West_ABI_GeoColor', V, 'True color, Pacific (GOES West)', 'Color image of the western Americas and Pacific, updated through the day.', 7);
 nasa('MODIS_Aqua_CorrectedReflectance_TrueColor', V, 'True color, world (Aqua)', 'A photo-like view of Earth from the last full day. Thin gaps between orbits are normal.', 9, { ext: 'jpg' });
-nasa('MODIS_Terra_CorrectedReflectance_TrueColor', V, 'True color, world (Terra)', 'A second daily photo-like view, taken in the morning.', 9, { ext: 'jpg' });
 nasa('VIIRS_NOAA20_CorrectedReflectance_TrueColor', V, 'True color, world (NOAA-20)', 'A sharper daily photo-like view.', 9, { ext: 'jpg' });
+nasa('VIIRS_NOAA21_CorrectedReflectance_TrueColor', V, 'True color, world (NOAA-21)', 'The same daily view from a sister satellite of NOAA-20, taken at a slightly different time.', 9, { ext: 'jpg' });
 nasa('VIIRS_NOAA20_DayNightBand_At_Sensor_Radiance', V, 'Earth at night', 'City lights, fires and moonlit cloud from a recent night.', 8, { legend: 'VIIRS_DayNightBand_At_Sensor_Radiance_H.svg' });
 nasa('GOES-East_ABI_Air_Mass', V, 'Air masses, Americas', 'False color showing warm, cold and dry air. Red marks dry air sinking from high up.', 6);
 nasa('GOES-West_ABI_Air_Mass', V, 'Air masses, Pacific', 'False color showing warm, cold and dry air.', 6);
@@ -83,11 +85,11 @@ nasa('SMAP_L3_Passive_Day_Freeze_Thaw', F, 'Frozen or thawed ground (NASA SMAP)'
 nasa('MERRA2_Evaporation_Land_Monthly', F, 'Evapotranspiration, monthly (NASA)', 'Average water lost from land last month, from NASA\'s MERRA-2 reanalysis.', 6, { legend: 'MERRA2_Evaporation_Land_Monthly_H.svg' });
 nasa('MERRA2_Soil_Water_Root_Zone_Monthly', F, 'Root zone water, monthly (NASA)', 'Average root zone water last month, from NASA\'s MERRA-2 reanalysis.', 6, { legend: 'MERRA2_Soil_Water_Root_Zone_Monthly_H.svg' });
 nasa('GLDAS_Underground_Soil_Moisture_Monthly', F, 'Soil moisture, monthly (NASA GLDAS)', 'Average topsoil moisture from NASA\'s global land model.', 6, { legend: 'GLDAS_Underground_Soil_Moisture_Monthly_H.svg' });
-nasa('VIIRS_SNPP_L3_NDVI_16Day', F, 'Greenness (NDVI)', 'How green and healthy plants look from orbit, over 16 days.', 8, { legend: 'MODIS_L3_NDVI_H.svg' });
+nasa('VIIRS_NOAA20_L3_NDVI_16Day', F, 'Greenness (NDVI)', 'How green and healthy plants look from orbit, over 16 days.', 8, { legend: 'MODIS_L3_NDVI_H.svg' });
 nasa('MODIS_Aqua_L3_EVI_16Day', F, 'Vegetation index (EVI)', 'A second greenness measure that works better in dense forest.', 9, { legend: 'MODIS_L3_EVI_H.svg' });
-nasa('MODIS_Combined_L4_LAI_4Day', F, 'Leaf area index', 'Leaf area per unit of ground, over 4 days.', 8, { bounds: LAND_ONLY, legend: 'MODIS_Leaf_Area_Index_H.svg' });
-nasa('MODIS_Combined_L4_FPAR_4Day', F, 'Sunlight used by plants (FPAR)', 'Share of usable sunlight plants absorb, over 4 days.', 8, { bounds: LAND_ONLY, legend: 'MODIS_FPAR_H.svg' });
-nasa('MODIS_Combined_Flood_2-Day', F, 'Floods from orbit (NASA)', 'Unusual surface water seen over two days. Gray means too little clear view, and cloud shadows can cause false marks.', 9, { legend: 'MODIS_Flood_H.svg' });
+nasa('VIIRS_NOAA20_L4_LAI_8Day', F, 'Leaf area index', 'Leaf area per unit of ground, over 8 days.', 8, { bounds: LAND_ONLY, legend: 'MODIS_Leaf_Area_Index_H.svg' });
+nasa('VIIRS_NOAA20_L4_FPAR_8Day', F, 'Sunlight used by plants (FPAR)', 'Share of usable sunlight plants absorb, over 8 days.', 8, { bounds: LAND_ONLY, legend: 'MODIS_FPAR_H.svg' });
+nasa('VIIRS_Combined_Flood_2-Day', F, 'Floods from orbit (NASA)', 'Unusual surface water seen over two days. Gray means too little clear view, and cloud shadows can cause false marks.', 9, { legend: 'MODIS_Flood_H.svg' });
 noaa('nwm-soil', F, 'Soil moisture, 1 km (US)', 'National Water Model near-surface soil saturation.', 'raster/rest/services/obs/NWM_Land_Analysis/MapServer', [3, 7, 11, 15], { minZoom: 4 });
 noaa('snow-depth-us', F, 'Snow depth analysis (US)', 'NOAA NOHRSC snow depth.', 'raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer', [3], { minZoom: 4 });
 noaa('snow-water-us', F, 'Snow water analysis (US)', 'NOAA NOHRSC water held in snow.', 'raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer', [7], { minZoom: 4 });
@@ -95,7 +97,6 @@ noaa('snow-water-us', F, 'Snow water analysis (US)', 'NOAA NOHRSC water held in 
 // ---- Sun and energy ----
 const E = 'sun';
 nasa('OMI_UV_Index', E, 'UV index (NASA OMI)', 'Sunburn strength at local noon, measured from orbit.', 6, { legend: 'OMI_UV_Index_H.svg' });
-nasa('OMPS_Ozone_Total_Column', E, 'Ozone layer (NASA OMPS)', 'Total ozone measured from orbit.', 6, { legend: 'OMPS_Ozone_Total_Column_H.svg' });
 nasa('MODIS_Combined_L3_White_Sky_Albedo_Daily', E, 'Ground brightness (NASA)', 'How much sunlight the land reflects, measured from orbit.', 8, { legend: 'MODIS_Combined_Albedo_Daily_H.svg' });
 
 // ---- Air quality ----
@@ -104,7 +105,7 @@ nasa('OMI_Nitrogen_Dioxide_Tropo_Column', A, 'Nitrogen dioxide, world (NASA OMI)
 nasa('OMI_SO2_Planetary_Boundary_Layer', A, 'Sulfur dioxide (NASA OMI)', 'SO2 near the ground from volcanoes and power plants.', 6, { legend: 'OMI_SO2_Planetary_Boundary_Layer_H.svg' });
 nasa('AIRS_L2_Carbon_Monoxide_500hPa_Volume_Mixing_Ratio_Day', A, 'Carbon monoxide (NASA AIRS)', 'CO in the mid-atmosphere, from fires and fuel burning.', 6, { legend: 'AIRS_Carbon_Monoxide_Volume_Mixing_Ratio_H.svg' });
 nasa('MODIS_Combined_Value_Added_AOD', A, 'Haze measured from orbit (NASA)', 'Aerosol optical depth combined from two satellites.', 6, { legend: 'MODIS_Combined_Value_Added_AOD_H.svg' });
-nasa('OMPS_Aerosol_Index', A, 'Smoke and dust index (NASA OMPS)', 'Highlights smoke and dust plumes, even over cloud.', 6, { legend: 'OMPS_Aerosol_Index_H.svg' });
+nasa('OMPS_NOAA21_NadirMapper_AerosolIndex_380', A, 'Smoke and dust index (NASA OMPS)', 'Highlights smoke and dust plumes, even over cloud.', 6, { legend: 'OMPS_Aerosol_Index_H.svg' });
 nasa('MERRA2_Dust_Surface_Mass_Concentration_PM25_Monthly', A, 'Dust PM2.5, monthly (NASA)', 'Average dust near the ground last month, from NASA\'s MERRA-2 reanalysis.', 6, { legend: 'MERRA2_Dust_Surface_Mass_Concentration_PM25_Monthly_H.svg' });
 for (const [id, name, service, about] of [
   ['us-ozone', 'Ozone forecast (US)', 'ndgd_ozone_1hr_avg_time_bc', 'NOAA air quality model, 1-hour average ground-level ozone.'],

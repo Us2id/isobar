@@ -52,6 +52,10 @@ const gfsSource = fromProduct('gfs');
 const ifsSource = fromProduct('ecmwf');
 const aifsSource = fromProduct('aifs');
 const noaaField = (v, l, t) => ({ v, l, ...(t ? { t } : {}) });
+// NOAA averages sunlight and heat over a period that restarts every 6 hours, so late in it the number
+// still counts the sun from hours ago. This reads only the part since the file before: the last hour,
+// or 3 hours beyond 5 days ahead.
+const lately = (v, l) => ({ ...noaaField(v, l, 'ave'), recent: 'average' });
 const ecmwfField = (p, lev) => ({ p, ...(lev === undefined ? {} : { lev }) });
 
 export const FIELDS = [];
@@ -61,6 +65,8 @@ const add = (id, group, name, unit, ramp, about, sources, extra = {}) => {
 
 // Shorthand for a field that's a single NOAA GFS value, with ECMWF equivalents where they exist.
 const gfs = (v, l, t, value) => gfsSource([noaaField(v, l, t)], value);
+const gfsLately = (v, l, value) => gfsSource([lately(v, l)], value);
+const notNegative = (x) => Math.max(0, x);
 const ifs = (p, lev, value) => ifsSource([ecmwfField(p, lev)], value);
 const aifs = (p, lev, value) => aifsSource([ecmwfField(p, lev)], value);
 const fromAll = (gfsField, ecmwfParam, lev, value) => ({
@@ -91,8 +97,8 @@ add('showers', R, 'Showers and storms now', 'rate', 'rate', 'The part of the rai
 for (const [hours, label] of [[6, 'next 6 hours'], [24, 'next 24 hours'], [72, 'next 3 days'], [168, 'next 7 days']]) {
   const gfsTotal = gfsSource([{ ...noaaField('APCP', 'surface', 'total'), lead: hours }, noaaField('APCP', 'surface', 'total')], (later, now) => Math.max(later - now, 0));
   const sources = { gfs: gfsTotal };
-  if (hours <= 72) sources.ecmwf = ifsSource([{ ...ecmwfField('tp'), lead: hours }, ecmwfField('tp')], (later, now) => Math.max(later - now, 0) * 1000);
-  if (hours <= 72 && hours >= 24) sources.aifs = aifsSource([{ ...ecmwfField('tp'), lead: hours }, ecmwfField('tp')], (later, now) => Math.max(later - now, 0));
+  sources.ecmwf = ifsSource([{ ...ecmwfField('tp'), lead: hours }, ecmwfField('tp')], (later, now) => Math.max(later - now, 0) * 1000);
+  if (hours >= 24) sources.aifs = aifsSource([{ ...ecmwfField('tp'), lead: hours }, ecmwfField('tp')], (later, now) => Math.max(later - now, 0));
   add(`rain${hours}`, R, `Total rain and snow, ${label}`, 'depth', 'total', `All the rain and melted snow forecast over the ${label}.`, sources);
 }
 add('ptype', R, 'Rain or snow', 'category', 'ptype', 'What kind of precipitation is forecast to be falling.', {
@@ -103,7 +109,7 @@ add('ptype', R, 'Rain or snow', 'category', 'ptype', 'What kind of precipitation
     if (rain > 0.5) return 1;
     return 0;
   }),
-}, { nearest: true, categories: ['None', 'Rain', 'Snow', 'Freezing rain', 'Ice pellets'] });
+}, { categories: ['None', 'Rain', 'Snow', 'Freezing rain', 'Ice pellets'] });
 add('frozen', R, 'Share falling as snow', 'percent', 'frozen', 'Of what is falling, the share that is frozen.', { gfs: gfs('CPOFP', 'surface', null, (x) => (x < 0 ? NaN : x)) });
 add('radar', R, 'Forecast radar', 'dbz', 'radar', 'What radar would show if the forecast comes true. Works anywhere in the world.', { gfs: gfs('REFC', 'entire atmosphere') });
 add('thunder', R, 'Thunderstorm cells', 'dbz', 'thunder', 'Only the strongest forecast radar echoes, which mostly mean thunderstorms.', { gfs: gfs('REFC', 'entire atmosphere') });
@@ -116,7 +122,7 @@ const W = 'wind';
 const speedAt = (level) => gfsSource([noaaField('UGRD', level), noaaField('VGRD', level)], hypot);
 const speedEcmwf = (source, u, v, lev) => source([ecmwfField(u, lev), ecmwfField(v, lev)], hypot);
 add('w10', W, 'Wind speed, 10 m', 'speed', 'speed', 'Wind at the height of a weather station.', { gfs: speedAt('10 m above ground'), ecmwf: speedEcmwf(ifsSource, '10u', '10v'), aifs: speedEcmwf(aifsSource, '10u', '10v') });
-add('gust', W, 'Wind gusts', 'speed', 'speed', 'The strongest short bursts of wind.', { gfs: gfs('GUST', 'surface'), ecmwf: ifs('10fg') });
+add('gust', W, 'Wind gusts', 'speed', 'speed', 'The strongest short bursts of wind.', { gfs: gfs('GUST', 'surface'), ecmwf: ifs(['10fg', '10fg3']) });
 for (const metres of [30, 50, 80]) add(`w${metres}`, W, `Wind speed, ${metres} m`, 'speed', 'speed', `Wind ${metres} m above the ground.`, { gfs: speedAt(`${metres} m above ground`) });
 add('w100', W, 'Wind speed, 100 m', 'speed', 'speed', 'Wind at about the height of a wind turbine.', { gfs: speedAt('100 m above ground'), ecmwf: speedEcmwf(ifsSource, '100u', '100v'), aifs: speedEcmwf(aifsSource, '100u', '100v') });
 for (const [mb, height] of [[925, '800 m'], [850, '1,500 m'], [700, '3,000 m'], [600, '4,200 m'], [500, '5,500 m'], [300, '9,000 m'], [250, '10,500 m'], [200, '12,000 m']]) {
@@ -127,8 +133,8 @@ add('wpbl', W, 'Wind in the lowest layer', 'speed', 'speed', 'Average wind throu
 add('wmax', W, 'Strongest wind aloft', 'speed', 'speedUpper', 'The fastest wind anywhere above this spot.', { gfs: speedAt('max wind') });
 add('windpower', W, 'Wind power, 100 m', { u: 'W/m²', dp: 0 }, 'windpower', 'Energy in the wind a turbine could catch, before any losses.', { gfs: gfsSource([noaaField('UGRD', '100 m above ground'), noaaField('VGRD', '100 m above ground')], (u, v) => 0.5 * 1.225 * Math.hypot(u, v) ** 3) });
 add('vvel', W, 'Rising and sinking air', { u: 'Pa/s', dp: 1 }, 'vvel', 'At 500 hPa. Negative numbers mean rising air, which builds clouds and rain.', { gfs: gfs('VVEL', '500 mb') });
-add('vort', W, 'Spin in the air', { u: '×10⁻⁵/s', dp: 0 }, 'vort', 'Absolute vorticity at 500 hPa. High values mark storm systems.', { gfs: gfs('ABSV', '500 mb', null, (x) => x * 1e5) });
-add('shear', W, 'Wind shear at the tropopause', { u: '/s', dp: 4 }, 'shear', 'How fast wind changes with height near the top of the weather layer.', { gfs: gfs('VWSH', 'tropopause') });
+add('vort', W, 'Spin in the air', { u: '×10⁻⁵/s', dp: 0 }, 'vort', 'Absolute vorticity at 500 hPa. Storm systems show as high values north of the equator and as strongly negative ones south of it.', { gfs: gfs('ABSV', '500 mb', null, (x) => x * 1e5) });
+add('shear', W, 'Wind shear at the tropopause', { u: '/s', dp: 4 }, 'shear', 'How fast wind strengthens or weakens with height near the top of the weather layer.', { gfs: gfs('VWSH', 'tropopause', null, Math.abs) });
 add('ventilation', W, 'Smoke clearing rate', { u: 'm²/s', dp: 0 }, 'ventilation', 'How well air carries smoke and pollution away. Low values trap it.', { gfs: gfs('VRATE', 'planetary boundary layer') });
 
 // ---- Clouds and visibility ----
@@ -142,7 +148,7 @@ add('stormcloud', C, 'Storm cloud', 'percent', 'cloud', 'Cloud from showers and 
 add('vis', C, 'Visibility', 'distance', 'visibility', 'How far you could see at ground level.', { gfs: gfs('VIS', 'surface', null, (m) => m / 1000) });
 add('ceiling', C, 'Cloud ceiling', 'height', 'ceiling', 'Height of the lowest solid cloud deck. Blank means no ceiling.', { gfs: gfs('HGT', 'cloud ceiling', null, (m) => (m > 19000 ? NaN : m)) });
 add('cloudwater', C, 'Water in clouds', 'depth', 'cloudwater', 'All the liquid and ice held in clouds above this spot.', { gfs: gfs('CWAT', 'entire atmosphere (considered as a single layer)') });
-add('cloudtop', C, 'Cloud top temperature', 'temp', 'tempUpper', 'Average for high cloud. Colder tops mean taller clouds.', { gfs: gfs('TMP', 'high cloud top level', 'ave', toC) });
+add('cloudtop', C, 'Cloud top temperature', 'temp', 'tempUpper', 'High cloud only, averaged over up to 6 hours. Colder tops mean taller clouds.', { gfs: gfs('TMP', 'high cloud top level', 'ave', toC) });
 
 // ---- Humidity ----
 const H = 'humidity';
@@ -175,7 +181,7 @@ add('cin', S, 'CIN (storm lid)', 'energy', 'cin', 'Energy holding storms back. S
 add('li', S, 'Lifted index', { u: '°C', dp: 0 }, 'lifted', 'A quick stability check. Below zero is unstable, below -6 very unstable.', { gfs: gfs('LFTX', 'surface') });
 add('li4', S, 'Best lifted index', { u: '°C', dp: 0 }, 'lifted', 'Lifted index from the most unstable of the lowest four air layers.', { gfs: gfs('4LFTX', 'surface') });
 add('helicity', S, 'Storm rotation potential', { u: 'm²/s²', dp: 0 }, 'helicity', 'Storm-relative helicity, 0 to 3 km. High values favor rotating storms.', { gfs: gfs('HLCY', '3000-0 m above ground') });
-add('haines', S, 'Fire weather index', { u: '', dp: 0 }, 'haines', 'Haines index. From 2 to 6, higher means large fires can grow more explosively.', { gfs: gfs('HINDEX', 'surface') });
+add('haines', S, 'Haines index (fire weather)', { u: '', dp: 0 }, 'haines', 'From 2 to 6. Higher means dry, unstable air that lets a large fire grow more explosively. This is not the Fire Weather Index (FWI).', { gfs: gfs('HINDEX', 'surface') });
 
 // ---- Soil and farming ----
 const F = 'farming';
@@ -200,10 +206,10 @@ add('et0', F, 'Reference evapotranspiration', 'perDay', 'evap', 'How much water 
   default: gfsSource([
     noaaField('TMP', '2 m above ground'), noaaField('DPT', '2 m above ground'),
     noaaField('UGRD', '10 m above ground'), noaaField('VGRD', '10 m above ground'), noaaField('PRES', 'surface'),
-    noaaField('DSWRF', 'surface', 'ave'), noaaField('USWRF', 'surface', 'ave'), noaaField('DLWRF', 'surface', 'ave'), noaaField('ULWRF', 'surface', 'ave'),
+    lately('DSWRF', 'surface'), lately('USWRF', 'surface'), lately('DLWRF', 'surface'), lately('ULWRF', 'surface'),
   ], referenceEvapotranspiration),
 });
-add('et', F, 'Evapotranspiration', 'perDay', 'evap', 'Water the model says is leaving the land and sea, at the recent rate. Counts soil, plants and open water.', { default: gfs('LHTFL', 'surface', 'ave', wattsToMmPerDay) });
+add('et', F, 'Evapotranspiration', 'perDay', 'evap', 'Water the model says is leaving the land and sea, at the recent rate. Counts soil, plants and open water.', { default: gfsLately('LHTFL', 'surface', wattsToMmPerDay) });
 add('pet', F, 'Potential evaporation', 'perDay', 'potentialEvap', 'Water that would evaporate if the ground stayed wet.', { default: gfs('PEVPR', 'surface', null, wattsToMmPerDay) });
 add('gdd', F, 'Growing degree days', { u: '°C days', dp: 0 }, 'gdd', 'Heat for crop growth over the next 24 hours: average of high and low, minus 10°C.', {
   default: gfsSource(
@@ -211,25 +217,25 @@ add('gdd', F, 'Growing degree days', { u: '°C days', dp: 0 }, 'gdd', 'Heat for 
     (a, b, c, d, e, f, g, h) => Math.max(0, (Math.max(a, b, c, d) + Math.min(e, f, g, h)) / 2 - 273.15 - 10),
   ),
 });
-add('runoff', F, 'Water runoff', 'depth', 'runoff', 'Water running off the land in the current forecast period.', { default: gfs('WATR', 'surface', 'acc') });
+add('runoff', F, 'Water runoff, 6 hours', 'depth', 'runoff', 'Water running off the land, over the 6-hour forecast period that this time falls in.', { default: gfsSource([{ ...noaaField('WATR', 'surface', 'acc'), nextSix: 0 }]) });
 add('canopy', F, 'Water on plants', 'depth', 'canopy', 'Rain and dew held on leaves.', { default: gfs('CNWAT', 'surface') });
 add('veg', F, 'Vegetation cover', 'percent', 'vegetation', 'Share of the ground covered by green plants.', { default: gfs('VEG', 'surface') });
 
 // ---- Sun and energy ----
 const E = 'sun';
-add('solar', E, 'Sunlight at the ground', 'flux', 'solar', 'Incoming sunlight, averaged over recent hours. Drives solar power.', { gfs: gfs('DSWRF', 'surface', 'ave') });
-add('reflected', E, 'Sunlight reflected', 'flux', 'solar', 'Sunlight bounced back up by snow, sand and other bright ground.', { default: gfs('USWRF', 'surface', 'ave') });
-add('lwdown', E, 'Heat from the sky', 'flux', 'longwave', 'Infrared heat coming down from clouds and air.', { default: gfs('DLWRF', 'surface', 'ave') });
-add('lwup', E, 'Heat from the ground', 'flux', 'longwave', 'Infrared heat rising from the surface.', { default: gfs('ULWRF', 'surface', 'ave') });
-add('olr', E, 'Heat escaping to space', 'flux', 'olr', 'Infrared heat leaving the top of the atmosphere. Low values mark tall clouds.', { default: gfs('ULWRF', 'top of atmosphere', 'ave') });
+add('solar', E, 'Sunlight at the ground', 'flux', 'solar', 'Incoming sunlight over the last hour, or 3 hours beyond 5 days ahead. Drives solar power.', { gfs: gfsLately('DSWRF', 'surface', notNegative) });
+add('reflected', E, 'Sunlight reflected', 'flux', 'solar', 'Sunlight bounced back up by snow, sand and other bright ground.', { default: gfsLately('USWRF', 'surface', notNegative) });
+add('lwdown', E, 'Heat from the sky', 'flux', 'longwave', 'Infrared heat coming down from clouds and air.', { default: gfsLately('DLWRF', 'surface') });
+add('lwup', E, 'Heat from the ground', 'flux', 'longwave', 'Infrared heat rising from the surface.', { default: gfsLately('ULWRF', 'surface') });
+add('olr', E, 'Heat escaping to space', 'flux', 'olr', 'Infrared heat leaving the top of the atmosphere. Low values mark tall clouds.', { default: gfsLately('ULWRF', 'top of atmosphere') });
 add('net', E, 'Net energy at the ground', 'flux', 'netFlux', 'All sunlight and infrared in, minus all going out.', {
-  default: gfsSource([noaaField('DSWRF', 'surface', 'ave'), noaaField('USWRF', 'surface', 'ave'), noaaField('DLWRF', 'surface', 'ave'), noaaField('ULWRF', 'surface', 'ave')], (a, b, c, d) => a - b + c - d),
+  default: gfsSource([lately('DSWRF', 'surface'), lately('USWRF', 'surface'), lately('DLWRF', 'surface'), lately('ULWRF', 'surface')], (a, b, c, d) => a - b + c - d),
 });
-add('latent', E, 'Heat used to evaporate water', 'flux', 'netFlux', 'Latent heat flux. The energy behind evapotranspiration.', { default: gfs('LHTFL', 'surface', 'ave') });
-add('sensible', E, 'Heat warming the air', 'flux', 'netFlux', 'Sensible heat flux from the ground into the air.', { default: gfs('SHTFL', 'surface', 'ave') });
-add('groundheat', E, 'Heat going into the ground', 'flux', 'netFlux', 'Ground heat flux.', { default: gfs('GFLUX', 'surface', 'ave') });
-add('sunshine', E, 'Sunshine this hour', { u: 'min', dp: 0 }, 'sunshine', 'Minutes of bright sunshine in the last hour.', { default: gfs('SUNSD', 'surface', null, (s) => s / 60) });
-add('albedo', E, 'Ground brightness (albedo)', 'percent', 'albedo', 'Share of sunlight the ground reflects. Only shown where the sun is up.', { default: gfs('ALBDO', 'surface', 'ave') });
+add('latent', E, 'Heat used to evaporate water', 'flux', 'netFlux', 'Latent heat flux. The energy behind evapotranspiration.', { default: gfsLately('LHTFL', 'surface') });
+add('sensible', E, 'Heat warming the air', 'flux', 'netFlux', 'Sensible heat flux from the ground into the air.', { default: gfsLately('SHTFL', 'surface') });
+add('groundheat', E, 'Heat going into the ground', 'flux', 'netFlux', 'Ground heat flux.', { default: gfsLately('GFLUX', 'surface') });
+add('sunshine', E, 'Sunshine, last hour', { u: 'min', dp: 0 }, 'sunshine', 'Minutes of bright sunshine in the last hour. Beyond 5 days ahead, minutes per hour over the last 3 hours.', { default: gfsSource([{ ...noaaField('SUNSD', 'surface'), recent: 'total' }], (seconds) => Math.min(60, notNegative(seconds / 60))) });
+add('albedo', E, 'Ground brightness (albedo)', 'percent', 'albedo', 'Share of sunlight the ground reflects, averaged over up to 6 hours. Only shown where the sun has been up.', { default: gfs('ALBDO', 'surface', 'ave') });
 add('ozone', E, 'Ozone layer', { u: 'DU', dp: 0 }, 'ozone', 'Total ozone above this spot. Below 220 is an ozone hole.', { default: gfs('TOZNE', 'entire atmosphere (considered as a single layer)') });
 add('pbl', E, 'Mixed layer height', 'height', 'pbl', 'How deep the air stirred up by the ground is. Pollution mixes through it.', { default: gfs('HPBL', 'surface') });
 
@@ -262,8 +268,10 @@ add('swelldir', O, 'Swell direction', 'direction', 'direction', 'The direction t
 add('sst', O, 'Sea surface temperature', 'temp', 'sst', 'Water temperature at the surface. Land and sea ice are left blank.', { default: gfsSource([noaaField('TMP', 'surface'), noaaField('LAND', 'surface')], (t, land) => (land > 0.5 || toC(t) < -2 ? NaN : toC(t))) });
 add('seatemp', O, 'Sea temperature, 5 m down', 'temp', 'sst', 'Water temperature just under the surface, from NOAA\'s ocean model.', { default: cfs('POT', '5 m below sea level', toC) });
 add('salinity', O, 'Salinity', { u: 'psu', dp: 1 }, 'salinity', 'How salty the water is, 5 m down.', { default: cfs('SALTY', '5 m below sea level', (x) => (x < 1 ? x * 1000 : x)) });
-add('currentspeed', O, 'Ocean current speed', { u: 'm/s', dp: 2 }, 'current', 'How fast the water moves, 5 m down. Turn on Ocean currents to see the flow.', { default: fromProduct('cfs')([noaaField('UOGRD', '5 m below sea level'), noaaField('VOGRD', '5 m below sea level')], hypot) });
-add('seaheight', O, 'Sea surface height', { u: 'cm', dp: 0 }, 'seaHeight', 'How far the sea sits above or below normal. Warm eddies show up as highs.', { default: cfs('SSHG', 'surface', (m) => m * 100) });
+// East and north speed of the water at the surface.
+const currents = [ecmwfField('sve'), ecmwfField('svn')];
+add('currentspeed', O, 'Ocean current speed', { u: 'm/s', dp: 2 }, 'current', 'How fast the water moves at the surface, from ECMWF. Turn on Ocean currents to see the flow.', { default: ifsSource(currents, hypot) });
+add('seaheight', O, 'Sea surface height', { u: 'cm', dp: 0 }, 'seaHeight', 'How far the sea sits above or below level. Most of the pattern is permanent, held up by winds and currents. Warm eddies show up as bumps on it.', { default: cfs('SSHG', 'surface', (m) => m * 100) });
 // NOAA stores this relative to absolute zero. 335 is about what 300 m of water at 0°C holds.
 add('oceanheat', O, 'Ocean heat, top 300 m', { u: '×10⁹ J/m²', dp: 0 }, 'oceanHeat', 'Heat stored in the top 300 m, above that of water at 0°C. Hurricanes feed on it.', { default: cfs('OHC', '0-300 m ocean layer', (x) => x / 1e9 - 335) });
 add('mixedlayer', O, 'Mixed layer depth', 'height', 'mixedLayer', 'How deep wind and waves stir the surface water.', { default: cfs('DBSS', 'bottom of ocean mixed layer') });
@@ -278,7 +286,7 @@ flow('flow100', '100 m', { gfs: gfsSource([noaaField('UGRD', '100 m above ground
 for (const mb of [925, 850, 700, 600, 500, 300]) {
   flow(`flow${mb}`, `${mb} hPa`, { gfs: gfsSource([noaaField('UGRD', `${mb} mb`), noaaField('VGRD', `${mb} mb`)]), ecmwf: ifsSource([ecmwfField('u', mb), ecmwfField('v', mb)]), aifs: aifsSource([ecmwfField('u', mb), ecmwfField('v', mb)]) });
 }
-flow('currents', 'Ocean currents', { default: fromProduct('cfs')([noaaField('UOGRD', '5 m below sea level'), noaaField('VOGRD', '5 m below sea level')]) });
+flow('currents', 'Ocean currents', { default: ifsSource(currents) });
 export const FLOW_LEVELS = flows.filter((entry) => entry.id !== 'currents').map(({ id, name }) => ({ id, name }));
 
 // Pressure for the isobar lines. Not listed separately: it's the same data as sea level pressure.

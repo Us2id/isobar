@@ -31,19 +31,23 @@ export class Panel {
     select.addEventListener('change', () => onModel(select.value));
     this.modelSelect = select;
 
-    byId('layers-toggle').addEventListener('click', () => {
-      const open = document.body.classList.toggle('layers-open');
-      byId('layers-toggle').setAttribute('aria-expanded', String(open));
-    });
+    byId('layers-toggle').addEventListener('click', () => this.openOnPhone(!document.body.classList.contains('layers-open')));
   }
 
   setModel(model) {
     this.modelSelect.value = model;
   }
 
+  // On a phone the list of layers covers the map, so its button turns into the way back.
+  openOnPhone(open) {
+    const button = byId('layers-toggle');
+    document.body.classList.toggle('layers-open', open);
+    button.setAttribute('aria-expanded', String(open));
+    button.textContent = open ? 'Back to the map' : 'All layers';
+  }
+
   closeOnPhone() {
-    document.body.classList.remove('layers-open');
-    byId('layers-toggle').setAttribute('aria-expanded', 'false');
+    this.openOnPhone(false);
   }
 
   addOverlayRow({ id, name, legend, hint, extras }) {
@@ -121,9 +125,10 @@ export class Panel {
     if (this.activeFill) this.renderActive();
   }
 
+  // Rebuilds the list of layers. Groups the visitor has opened stay open.
   renderFillGroups() {
     this.fillItems.clear();
-    const lists = new Map();
+    const opened = new Set(this.groupNodes().filter((group) => group.open).map((group) => group.dataset.group));
     const pinnedEntries = this.fills.filter((entry) => this.pinned.has(entry.id));
     const sections = [
       ...(pinnedEntries.length ? [{ id: 'pinned', name: 'Pinned', entries: pinnedEntries }] : []),
@@ -132,16 +137,27 @@ export class Panel {
     const nodes = sections.filter((section) => section.entries.length > 0).map((section) => {
       const items = section.entries.map((entry) => this.fillRow(entry));
       const list = el('ul', { class: 'fill-list' }, ...items);
-      const details = el('details', { class: 'fill-group', 'data-group': section.id, open: section.id === 'pinned' },
+      return el('details', { class: 'fill-group', 'data-group': section.id, open: section.id === 'pinned' || opened.has(section.id) },
         el('summary', {}, el('span', { text: section.name }), el('span', { class: 'fill-count', text: String(section.entries.length) })),
         list,
       );
-      lists.set(section.id, details);
-      return details;
     });
     this.fillGroups.replaceChildren(...nodes);
     this.markActiveFill();
     this.applyFilter();
+  }
+
+  groupNodes() {
+    return [...this.fillGroups.querySelectorAll('.fill-group')];
+  }
+
+  // Pinning rebuilds the list, so the keyboard focus has to be put back on the star, or on its group
+  // if the star has gone.
+  refocusStar(groupId, entryId) {
+    const nodes = this.groupNodes();
+    const group = nodes.find((node) => node.dataset.group === groupId) ?? nodes[0];
+    const star = [...group.querySelectorAll('.pin-button')].find((button) => button.dataset.pin === entryId);
+    (star ?? group.querySelector('summary')).focus({ preventScroll: true });
   }
 
   fillRow(entry) {
@@ -158,6 +174,7 @@ export class Panel {
     const star = el('button', {
       type: 'button',
       class: 'pin-button',
+      'data-pin': entry.id,
       'aria-pressed': String(pressedStar),
       'aria-label': `${pressedStar ? 'Unpin' : 'Pin'} ${entry.name}`,
       title: pressedStar ? 'Unpin' : 'Pin to the top',
@@ -166,7 +183,9 @@ export class Panel {
         if (this.pinned.has(entry.id)) this.pinned.delete(entry.id);
         else this.pinned.add(entry.id);
         this.onPinned([...this.pinned]);
+        const group = star.closest('.fill-group').dataset.group;
         this.renderFillGroups();
+        this.refocusStar(group, entry.id);
       },
     });
     const row = el('li', { class: 'fill-row', 'data-search': `${entry.name} ${entry.about} ${entry.source ?? ''}`.toLowerCase() }, pick, star);
@@ -176,11 +195,14 @@ export class Panel {
     return row;
   }
 
+  // Every group with a match opens while someone is looking for a layer, and closes again after.
   applyFilter() {
     const query = this.filterInput.value.trim().toLowerCase();
     const words = query.split(/\s+/).filter(Boolean);
+    const wasFiltering = this.filtering;
+    this.filtering = words.length > 0;
     let shown = 0;
-    for (const group of this.fillGroups.querySelectorAll('.fill-group')) {
+    for (const group of this.groupNodes()) {
       let visible = 0;
       for (const row of group.querySelectorAll('.fill-row')) {
         const match = words.every((word) => row.dataset.search.includes(word));
@@ -188,8 +210,8 @@ export class Panel {
         if (match) visible += 1;
       }
       group.hidden = visible === 0;
-      if (words.length) group.open = true;
-      else if (group.dataset.group !== 'pinned') group.open = false;
+      if (this.filtering) group.open = true;
+      else if (wasFiltering && group.dataset.group !== 'pinned') group.open = false;
       shown += visible;
     }
     this.filterEmpty.hidden = shown > 0;
@@ -201,10 +223,9 @@ export class Panel {
     }
   }
 
-  setActiveFill(entry, { opacity, supportsValues }) {
+  setActiveFill(entry, { opacity }) {
     this.activeFill = entry;
     this.activeOpacity = opacity;
-    this.activeSupportsValues = supportsValues;
     this.markActiveFill();
     this.renderActive();
     document.body.classList.toggle('has-fill', Boolean(entry));
@@ -221,7 +242,10 @@ export class Panel {
     const slider = el('input', {
       type: 'range', min: '20', max: '100', value: String(Math.round(this.activeOpacity * 100)),
       'aria-label': `Opacity of ${entry.name}`,
-      onInput: (event) => this.onOpacity(Number(event.target.value) / 100),
+      onInput: (event) => {
+        this.activeOpacity = Number(event.target.value) / 100;
+        this.onOpacity(this.activeOpacity);
+      },
     });
     this.fillActive.replaceChildren(
       el('div', { class: 'fill-head' },

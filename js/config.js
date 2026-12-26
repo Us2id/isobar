@@ -234,7 +234,7 @@ for (let i = 0; i < 39; i++) {
 }
 
 export const CURRENTS = {
-  attribution: 'Currents: <a href="https://www.ncei.noaa.gov/products/weather-climate-models/climate-forecast-system" target="_blank" rel="noopener">NOAA CFS</a>',
+  attribution: 'Currents: <a href="https://www.ecmwf.int/en/forecasts/datasets/open-data" target="_blank" rel="noopener">ECMWF</a>',
   style: {
     maxParticles: 6000,
     density: 1 / 150,
@@ -266,7 +266,7 @@ export const LEGENDS = {
   },
   cyclones: { note: 'Dashed line is the forecast track. Shading shows wind of 60, 90 and 120 km/h.' },
   isobars: { note: 'Lines every 4 hPa. Close lines mean strong wind.' },
-  events: { note: 'Open wildfires, storms, volcanoes and more, from NASA.' },
+  events: { note: 'Large fires, storms, volcanoes and ice that NASA has tracked in the last 2 weeks. Many fires are not listed.' },
   radar: {
     stops: ['#6d7dab', '#4e7eb2', '#5cb5c6', '#52d6a2', '#15d622', '#0b840e', '#b5ba03', '#ffdd00', '#ff9000', '#ff2a00', '#b00020', '#ff00ff'],
     low: 'Light',

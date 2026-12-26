@@ -7,6 +7,7 @@ export async function loadJpeg2000() {
     const { JpxImage } = await import('../vendor/jpx/jpx.js');
     decoder = (bytes) => {
       const image = new JpxImage();
+      image.failOnCorruptedImage = true; // otherwise damaged data comes back as wrong numbers
       image.parse(bytes);
       if (image.tiles.length !== 1) throw new Error(`Expected one image tile, got ${image.tiles.length}`);
       return image.tiles[0].items;

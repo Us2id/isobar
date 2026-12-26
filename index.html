@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://opengeo.ncep.noaa.gov https://nowcoast.noaa.gov https://tiles.openfreemap.org https://gibs.earthdata.nasa.gov https://mapservices.weather.noaa.gov https://tilecache.rainviewer.com; connect-src https://noaa-gfs-bdp-pds.s3.amazonaws.com https://noaa-gefs-pds.s3.amazonaws.com https://noaa-cfs-pds.s3.amazonaws.com https://data.ecmwf.int https://opengeo.ncep.noaa.gov https://nowcoast.noaa.gov https://mapservices.weather.noaa.gov https://gibs.earthdata.nasa.gov https://api.weather.gov https://api.open-meteo.com https://air-quality-api.open-meteo.com https://marine-api.open-meteo.com https://flood-api.open-meteo.com https://geocoding-api.open-meteo.com https://api.rainviewer.com https://tilecache.rainviewer.com https://tiles.openfreemap.org https://www.gdacs.org https://mesonet.agron.iastate.edu https://eonet.gsfc.nasa.gov; worker-src 'self' blob:; child-src blob:; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: blob: https://opengeo.ncep.noaa.gov https://nowcoast.noaa.gov https://tiles.openfreemap.org https://gibs.earthdata.nasa.gov https://mapservices.weather.noaa.gov https://tilecache.rainviewer.com; connect-src https://noaa-gfs-bdp-pds.s3.amazonaws.com https://noaa-gefs-pds.s3.amazonaws.com https://noaa-cfs-pds.s3.amazonaws.com https://storage.googleapis.com/ecmwf-open-data/ https://data.ecmwf.int https://opengeo.ncep.noaa.gov https://nowcoast.noaa.gov https://mapservices.weather.noaa.gov https://gibs.earthdata.nasa.gov https://api.weather.gov https://api.open-meteo.com https://air-quality-api.open-meteo.com https://marine-api.open-meteo.com https://flood-api.open-meteo.com https://geocoding-api.open-meteo.com https://api.rainviewer.com https://tilecache.rainviewer.com https://tiles.openfreemap.org https://www.gdacs.org https://mesonet.agron.iastate.edu https://eonet.gsfc.nasa.gov; worker-src 'self' blob:; child-src blob:; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Isobar: live weather map</title>
 <meta name="description" content="A free, open-source weather globe and map: animated wind, radar, satellite, cyclones, soil, air quality and hundreds of forecast layers from public data. Click anywhere for a forecast.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -71,14 +71,14 @@
     </div>
   </header>
   <div class="strip-tabs" role="tablist" aria-label="Kinds of forecast data">
-    <button type="button" role="tab" data-tab="forecast" aria-selected="true">Forecast</button>
-    <button type="button" role="tab" data-tab="weather" aria-selected="false">More weather</button>
-    <button type="button" role="tab" data-tab="soil" aria-selected="false">Soil and farming</button>
-    <button type="button" role="tab" data-tab="air" aria-selected="false">Air quality</button>
-    <button type="button" role="tab" data-tab="sea" aria-selected="false">Sea and rivers</button>
-    <button type="button" role="tab" data-tab="models" aria-selected="false">Compare models</button>
+    <button type="button" role="tab" id="tab-forecast" data-tab="forecast" aria-controls="strip-forecast" aria-selected="true">Forecast</button>
+    <button type="button" role="tab" id="tab-weather" data-tab="weather" aria-controls="strip-tab-panel" aria-selected="false">More weather</button>
+    <button type="button" role="tab" id="tab-soil" data-tab="soil" aria-controls="strip-tab-panel" aria-selected="false">Soil and farming</button>
+    <button type="button" role="tab" id="tab-air" data-tab="air" aria-controls="strip-tab-panel" aria-selected="false">Air quality</button>
+    <button type="button" role="tab" id="tab-sea" data-tab="sea" aria-controls="strip-tab-panel" aria-selected="false">Sea and rivers</button>
+    <button type="button" role="tab" id="tab-models" data-tab="models" aria-controls="strip-tab-panel" aria-selected="false">Compare models</button>
   </div>
-  <div id="strip-forecast">
+  <div id="strip-forecast" role="tabpanel" aria-labelledby="tab-forecast">
     <section id="strip-alerts" aria-label="Alerts for this spot"></section>
     <div class="strip-grid">
       <section class="strip-chart-box" aria-label="Forecast chart">
@@ -96,7 +96,7 @@
     </div>
     <p id="strip-source"></p>
   </div>
-  <div id="strip-tab-panel" hidden></div>
+  <div id="strip-tab-panel" role="tabpanel" tabindex="0" hidden></div>
 </aside>
 
 <dialog id="about" aria-labelledby="about-title">

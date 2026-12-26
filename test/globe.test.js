@@ -5,6 +5,7 @@ import {
   arcgisTemplate, boundsFromCorners, colorSlot, contourFeatures, degreesPerUnit, diskRadius, fitGlobeZoom, globeStyle, moveParticle, pointFeatures,
   randomPlace, slotId, sourceBounds, toFlatZoom, toGlobeZoom, wmsTemplate,
 } from '../js/globe-helpers.js';
+import { GlobeTiles } from '../js/globe.js';
 import { encodePng } from '../js/png.js';
 
 function readPng(png) {
@@ -160,4 +161,43 @@ test('picks a color by speed, and the fastest color for anything faster', () => 
   assert.equal(colorSlot(10, 20, 10), 5);
   assert.equal(colorSlot(19.9, 20, 10), 9);
   assert.equal(colorSlot(50, 20, 10), 9);
+});
+
+// Stands in for the globe: it remembers which tile sources the map holds, and when each has loaded.
+function fakeGlobe() {
+  const sources = new Map();
+  const loaded = new Set();
+  const map = {
+    addSource: (id, { tiles: [template] }) => sources.set(id, template),
+    removeSource: (id) => sources.delete(id),
+    addLayer() {},
+    removeLayer() {},
+    setPaintProperty() {},
+    isSourceLoaded: (id) => loaded.has(id),
+  };
+  const finish = (tiles, template) => {
+    const [id] = [...sources].find(([, held]) => held === template);
+    loaded.add(id);
+    tiles.checkDone(id);
+  };
+  return { map, alive: true, whenReady: (task) => task(), watchTiles() {}, unwatchTiles() {}, held: () => [...sources.values()], finish };
+}
+
+test('the globe keeps the tiles on screen until the next ones are ready, however many are skipped', () => {
+  const globe = fakeGlobe();
+  const dropped = [];
+  const tiles = new GlobeTiles('field://1').on('dropped', ({ template }) => dropped.push(template)).addTo(globe);
+  globe.finish(tiles, 'field://1');
+  tiles.setUrl('field://2');
+  tiles.setUrl('field://3');
+  assert.deepEqual(globe.held(), ['field://1', 'field://3'], 'the second was overtaken before it finished');
+  assert.deepEqual(dropped, ['field://2'], 'the first is still showing, so its values must stay');
+  globe.finish(tiles, 'field://3');
+  assert.deepEqual(dropped, ['field://2', 'field://1']);
+  tiles.setUrl('field://3');
+  globe.finish(tiles, 'field://3');
+  assert.deepEqual(dropped, ['field://2', 'field://1'], 'reloading the same tiles drops nothing');
+  tiles.remove();
+  assert.deepEqual(dropped, ['field://2', 'field://1', 'field://3']);
+  assert.deepEqual(globe.held(), []);
 });

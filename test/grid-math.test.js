@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { fromDegrees, isGlobal, northUp, sampleGrid, thinGrid } from '../js/grid-math.js';
+import { fromDegrees, isGlobal, northUp, sampleDirection, sampleGrid, sampleNearest, sinceBefore, thinGrid } from '../js/grid-math.js';
 
 const GRID = { nx: 4, ny: 3, dx: 90, dy: 45, la1: 45, lo1: 0 };
 const VALUES = Float32Array.from([0, 4, 0, 0, 0, 8, 0, 0, 0, 0, 0, 2]);
@@ -59,6 +59,34 @@ test('flips a grid that runs south to north', () => {
   assert.equal(flipped.la1, 11);
   const already = { ...south, scan: 0 };
   assert.equal(northUp(already), already);
+});
+
+test('averages directions the short way round', () => {
+  const grid = { nx: 4, ny: 2, dx: 90, dy: 10, la1: 10, lo1: 0 };
+  const near = (lng, values) => sampleDirection(grid, Float32Array.from([...values, ...values]), 5, lng);
+  assert.ok(Math.min(near(45, [350, 10, 0, 0]), 360 - near(45, [350, 10, 0, 0])) < 1e-3, 'halfway between 350 and 10 is north, not south');
+  assert.ok(Math.abs(near(45, [80, 100, 0, 0]) - 90) < 1e-3);
+  assert.ok(Math.abs(near(22.5, [350, 30, 0, 0]) - 359.8) < 1, 'a quarter of the way');
+  assert.ok(Number.isNaN(near(45, [NaN, NaN, 0, 0])));
+});
+
+test('reads kinds of things from the nearest point, never in between', () => {
+  const grid = { nx: 4, ny: 2, dx: 90, dy: 10, la1: 10, lo1: 0 };
+  const kinds = Float32Array.from([1, 3, 0, 0, 1, 3, 0, 0]);
+  assert.equal(sampleNearest(grid, kinds, 10, 40), 1);
+  assert.equal(sampleNearest(grid, kinds, 10, 50), 3);
+  assert.equal(sampleNearest(grid, kinds, 10, 350), 1, 'wraps around');
+  assert.ok(Number.isNaN(sampleNearest(grid, kinds, 30, 0)));
+  assert.ok(Number.isNaN(sampleNearest({ ...grid, dx: 1 }, kinds, 10, 20)), 'outside a regional grid');
+});
+
+test('works out what happened between two files', () => {
+  const now = Float32Array.from([200, NaN]);
+  const before = Float32Array.from([100, 1]);
+  assert.deepEqual([...sinceBefore('average', now, before, 2, 3)], [400, NaN]);
+  assert.deepEqual([...sinceBefore('average', now, undefined, 0, 1)], [200, NaN]);
+  assert.deepEqual([...sinceBefore('total', now, before, 2, 3)], [100, NaN]);
+  assert.deepEqual([...sinceBefore('total', now, before, 3, 6)].slice(0, 1), [Math.fround(100 / 3)], 'per hour');
 });
 
 test('wind direction is where it comes from', () => {

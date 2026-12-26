@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { candidates, fieldHour, findEcmwfField, findNoaaField, parseEcmwfIndex, parseNoaaIndex, PRODUCTS } from '../js/sources.js';
+import {
+  candidates, fieldHour, findEcmwfField, findNoaaField, onHost, parseEcmwfIndex, parseNoaaIndex, previousHour, PRODUCTS, runsFor, windowStart,
+} from '../js/sources.js';
 
 const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 10, 6, 12, 42);
@@ -36,7 +38,17 @@ test('each product rounds to the times it actually has', () => {
   assert.equal(PRODUCTS.gefs.step(8), 9);
   assert.equal(PRODUCTS.cfs.step(10), 12);
   assert.equal(PRODUCTS.ecmwf.step(14), 15);
+  assert.equal(PRODUCTS.ecmwf.step(143), 144);
+  assert.equal(PRODUCTS.ecmwf.step(148), 150, 'every 6 hours beyond 6 days');
   assert.equal(PRODUCTS.aifs.step(14), 12);
+});
+
+test('uses all four ECMWF runs a day, and only the longer two beyond 6 days', () => {
+  const now = Date.UTC(2026, 11, 26, 2);
+  const cycles = (ahead) => candidates(PRODUCTS.ecmwf, now + ahead * HOUR, now).map(({ run }) => new Date(run).getUTCHours());
+  assert.deepEqual(cycles(24), [18, 12, 6, 0]);
+  assert.deepEqual(cycles(200), [12, 0]);
+  assert.deepEqual(cycles(355), [], 'past the end of the 12 UTC run');
 });
 
 test('builds the right file names for every product', () => {
@@ -45,9 +57,12 @@ test('builds the right file names for every product', () => {
   assert.equal(PRODUCTS.gefs.fileUrl(run, 9), 'https://noaa-gefs-pds.s3.amazonaws.com/gefs.20261106/06/chem/pgrb2ap25/gefs.chem.t06z.a2d_0p25.f009.grib2');
   assert.equal(PRODUCTS.cfs.fileUrl(run, 18), 'https://noaa-cfs-pds.s3.amazonaws.com/cfs.20261106/06/6hrly_grib_01/ocnf2026110700.01.2026110606.grb2');
   const ecmwfRun = Date.UTC(2026, 10, 6, 0);
-  assert.equal(PRODUCTS.ecmwf.fileUrl(ecmwfRun, 12), 'https://data.ecmwf.int/forecasts/20261106/00z/ifs/0p25/oper/20261106000000-12h-oper-fc.grib2');
+  const file = '20261106/00z/ifs/0p25/oper/20261106000000-12h-oper-fc.grib2';
+  assert.equal(PRODUCTS.ecmwf.fileUrl(ecmwfRun, 12), `https://storage.googleapis.com/ecmwf-open-data/${file}`);
+  assert.equal(onHost(PRODUCTS.ecmwf, PRODUCTS.ecmwf.fileUrl(ecmwfRun, 12), PRODUCTS.ecmwf.hosts[1]), `https://data.ecmwf.int/forecasts/${file}`);
+  assert.equal(onHost(PRODUCTS.gfs, 'https://example.test/file', null), 'https://example.test/file', 'a product with one host is left alone');
   assert.equal(PRODUCTS.ecmwf.indexUrl('a/b-12h-oper-fc.grib2'), 'a/b-12h-oper-fc.index');
-  assert.equal(PRODUCTS.aifs.fileUrl(ecmwfRun, 6), 'https://data.ecmwf.int/forecasts/20261106/00z/aifs-single/0p25/oper/20261106000000-6h-oper-fc.grib2');
+  assert.equal(PRODUCTS.aifs.fileUrl(ecmwfRun, 6), 'https://storage.googleapis.com/ecmwf-open-data/20261106/00z/aifs-single/0p25/oper/20261106000000-6h-oper-fc.grib2');
 });
 
 test('reports nothing for times beyond a forecast', () => {
@@ -85,6 +100,16 @@ test('tells apart totals, averages and instant values', () => {
   assert.equal(findNoaaField(entries, { v: 'TMP', l: 'surface' }), null);
 });
 
+test('finds a total that NOAA counts in days', () => {
+  const entries = parseNoaaIndex([
+    '1:100:d=2026122506:APCP:surface:18-24 hour acc fcst:',
+    '2:200:d=2026122506:APCP:surface:0-1 day acc fcst:',
+    '3:300:d=2026122506:TMP:surface:24 hour fcst:',
+  ].join('\n'));
+  assert.equal(findNoaaField(entries, { v: 'APCP', l: 'surface', t: 'total' }).start, 200);
+  assert.equal(findNoaaField(entries, { v: 'APCP', l: 'surface', t: 'acc' }).start, 100, 'the shorter period is still found on its own');
+});
+
 test('can pick a field by its extra description', () => {
   const entries = parseNoaaIndex(NOAA_INDEX);
   assert.equal(findNoaaField(entries, { v: 'PMTF', l: 'surface', x: 'aerosol=Total aerosol' }).start, 800);
@@ -103,6 +128,49 @@ test('reads ECMWF index lines', () => {
   assert.equal(findEcmwfField(entries, { p: 't', lev: 500 }).start, 150);
   assert.equal(findEcmwfField(entries, { p: 'vsw', lev: 1 }).end, 224);
   assert.equal(findEcmwfField(entries, { p: 't', lev: 700 }), null);
+  assert.equal(findEcmwfField(entries, { p: ['2d', '2t'] }).start, 0, 'any of several names');
+});
+
+test('leaves out runs that end before everything a field needs', () => {
+  const { gfs, ecmwf } = PRODUCTS;
+  const total = [{ v: 'APCP', lead: 168 }, { v: 'APCP' }];
+  assert.ok(runsFor(gfs, total, NOW + 200 * HOUR, NOW).length > 0);
+  assert.deepEqual(runsFor(gfs, total, NOW + 213 * HOUR, NOW), [], 'a 7-day total 9 days ahead needs 16 days and more');
+  assert.ok(runsFor(gfs, [{ v: 'TMP' }], NOW + 213 * HOUR, NOW).length > 0);
+  assert.deepEqual(runsFor(ecmwf, [{ p: 'tp' }], NOW + 800 * HOUR, NOW), []);
+});
+
+test('starts a total where it can cover exactly the time it promises', () => {
+  const run = Date.UTC(2026, 10, 6, 0); // both models have this run by NOW
+  const span = (product, wanted, lead) => {
+    const fields = [{ v: 'APCP', p: 'tp', lead }, { v: 'APCP', p: 'tp' }];
+    const { hour } = runsFor(PRODUCTS[product], fields, run + wanted * HOUR, NOW).find((candidate) => candidate.run === run);
+    return [hour, fieldHour(PRODUCTS[product], hour, fields[0]) - hour];
+  };
+  assert.deepEqual(span('gfs', 20, 6), [20, 6]);
+  assert.deepEqual(span('gfs', 116, 6), [117, 6], 'files are 3 hours apart beyond 120');
+  assert.deepEqual(span('gfs', 5, 168), [6, 168]);
+  assert.deepEqual(span('ecmwf', 141, 6), [144, 6], 'and 6 hours apart beyond 144');
+  assert.deepEqual(span('ecmwf', 129, 24), [132, 24]);
+  for (let hour = 8; hour <= 300; hour++) assert.equal(span('ecmwf', hour, 24)[1], 24, `${hour}`);
+});
+
+test('finds the file before one, and when its averages began', () => {
+  assert.equal(previousHour(PRODUCTS.gfs, 9), 8);
+  assert.equal(previousHour(PRODUCTS.gfs, 120), 119);
+  assert.equal(previousHour(PRODUCTS.gfs, 123), 120);
+  assert.equal(windowStart('6-9 hour ave fcst', 9), 6);
+  assert.equal(windowStart('9 hour fcst', 9), 6, 'sunshine only gives its end');
+  assert.equal(windowStart('12 hour fcst', 12), 6);
+  assert.equal(windowStart('7 hour fcst', 7), 6);
+});
+
+test('offers the thinned GFS files only where they exist', () => {
+  const run = Date.UTC(2026, 11, 25, 6);
+  assert.equal(PRODUCTS.gfs.thinUrl(run, 9, 2), 'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261225/06/atmos/gfs.t06z.pgrb2.0p50.f009');
+  assert.match(PRODUCTS.gfs.thinUrl(run, 126, 4), /pgrb2\.1p00\.f126$/);
+  assert.equal(PRODUCTS.gfs.thinUrl(run, 8, 2), null, 'only every third hour');
+  assert.equal(PRODUCTS.gfs.thinUrl(run, 9, 3), null);
 });
 
 test('works out which file an offset field reads', () => {

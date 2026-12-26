@@ -26,7 +26,10 @@
   --ink-soft: #46596e;
   --trace: #5b2a9d;
   --rain: #2f7fc1;
+  --mist-dim: #6b86a3;
   --strip-height: 0px;
+  /* Where the time bar sits: above the forecast strip and the map credits. */
+  --bar-bottom: calc(var(--strip-height) + max(30px, var(--credit-height, 24px) + 6px));
   color-scheme: dark;
 }
 
@@ -73,7 +76,7 @@ button { font: inherit; color: inherit; }
   z-index: 1000;
   top: 12px;
   left: 12px;
-  width: 244px;
+  width: 288px;
   max-height: calc(100dvh - var(--strip-height) - 24px);
   padding: 8px 6px 6px;
   overflow-y: auto;
@@ -125,7 +128,7 @@ h1 { font-size: 21px; font-weight: 700; }
   grid-template-columns: 12px minmax(0, 1fr);
   column-gap: 9px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 4px 8px;
   background: none;
   border: 0;
   border-radius: 4px;
@@ -148,7 +151,7 @@ h1 { font-size: 21px; font-weight: 700; }
   box-shadow: 0 0 7px rgb(255 194 71 / 0.75);
 }
 
-.layer-name { font-size: 16px; font-weight: 700; }
+.layer-name { font-size: 15px; font-weight: 700; }
 .layer-toggle[aria-pressed="true"] .layer-name { color: var(--snow); }
 
 .layer-status { grid-column: 2; font-size: 12px; }
@@ -411,7 +414,7 @@ h2 { font-size: 21px; font-weight: 700; }
   .layer-name { font-size: 14px; }
   .layer-toggle[aria-pressed="true"] .legend { display: none; }
   .layer-status { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  #notice { top: 92px; width: calc(100% - 24px); text-align: center; }
+  #notice { top: calc(var(--rail-height, 117px) + 46px); width: calc(100% - 24px); text-align: center; }
   #map .leaflet-control-zoom { display: none; }
   #map .leaflet-control-attribution { max-width: 100vw; font-size: 10px; }
   #strip { max-height: 68vh; padding-right: 12px; padding-left: 12px; }
@@ -473,7 +476,6 @@ h2 { font-size: 21px; font-weight: 700; }
 #layers-toggle { display: none; }
 
 /* ---- Panel ---- */
-#rail { width: 288px; }
 .rail-title {
   margin: 10px 8px 2px;
   color: var(--mist);
@@ -553,7 +555,7 @@ h2 { font-size: 21px; font-weight: 700; }
 }
 .fill-item:hover { background: rgb(234 242 247 / 0.07); color: var(--snow); }
 .fill-item[aria-pressed="true"] { color: var(--lamp); font-weight: 700; }
-.pin-button { flex: none; width: 24px; background: none; border: 0; color: var(--night-line); cursor: pointer; font-size: 13px; }
+.pin-button { flex: none; width: 24px; background: none; border: 0; color: var(--mist-dim); cursor: pointer; font-size: 13px; }
 .fill-row:hover .pin-button { color: var(--mist); }
 .pin-button[aria-pressed="true"] { color: var(--lamp); }
 
@@ -561,7 +563,7 @@ h2 { font-size: 21px; font-weight: 700; }
 #timeline {
   position: fixed;
   z-index: 950;
-  bottom: calc(var(--strip-height) + 30px);
+  bottom: var(--bar-bottom);
   left: 50%;
   display: flex;
   align-items: center;
@@ -584,7 +586,7 @@ h2 { font-size: 21px; font-weight: 700; }
 #timeline input { flex: 1; min-width: 60px; accent-color: var(--lamp); }
 #timeline output { flex: none; min-width: 60px; font-size: 12px; white-space: nowrap; }
 #timeline .quiet-button { flex: none; }
-body.has-timeline #hint { bottom: calc(var(--strip-height) + 78px); }
+body.has-timeline #hint { bottom: calc(var(--bar-bottom) + 48px); }
 
 /* ---- Readouts and map marks ---- */
 #readout { display: grid; gap: 1px; }
@@ -659,12 +661,14 @@ body.has-timeline #hint { bottom: calc(var(--strip-height) + 78px); }
     cursor: pointer;
   }
   #panel-body { display: none; }
-  body.layers-open #panel-body { display: block; max-height: calc(100dvh - 130px); overflow-y: auto; }
+  /* Open, the panel covers the whole screen, and only its list scrolls. */
+  body.layers-open #rail { display: flex; flex-direction: column; height: 100dvh; background: var(--night); }
+  body.layers-open #panel-body { display: block; flex: 1; min-height: 0; overflow-y: auto; }
   body.layers-open #layer-list { display: block; overflow: visible; padding: 0; }
   body.layers-open .layer-toggle { width: 100%; max-width: none; }
   body.layers-open .layer-toggle[aria-pressed="true"] .legend { display: block; }
   body.layers-open .layer-status { white-space: normal; }
-  #timeline { width: calc(100vw - 16px); bottom: calc(var(--strip-height) + 24px); gap: 6px; padding: 5px 8px; }
+  #timeline { width: calc(100vw - 16px); gap: 6px; padding: 5px 8px; }
   #timeline output { min-width: 44px; max-width: 110px; white-space: normal; font-size: 11px; line-height: 1.15; }
   .strip-head { flex-wrap: wrap; }
   .strip-tools { width: 100%; justify-content: space-between; }
@@ -672,13 +676,11 @@ body.has-timeline #hint { bottom: calc(var(--strip-height) + 78px); }
   #readout { display: none; }
 }
 
-/* ---- Layout fixes ---- */
-.layer-toggle { padding: 4px 8px; }
-.layer-name { font-size: 15px; }
+/* ---- The legend card, and things that make room for it ---- */
 .row-extra summary { cursor: pointer; }
 .row-extra summary:hover { color: var(--snow); }
 #readout { left: 312px; }
-body.has-timeline #readout { bottom: calc(var(--strip-height) + 78px); }
+body.has-timeline #readout { bottom: calc(var(--bar-bottom) + 48px); }
 #fill-active {
   position: fixed;
   z-index: 1000;
@@ -692,20 +694,20 @@ body.has-timeline #readout { bottom: calc(var(--strip-height) + 78px); }
   border-left: 3px solid var(--lamp);
 }
 @media (max-width: 640px) {
-  #readout { left: 12px; }
-  body.has-timeline #readout { bottom: calc(var(--strip-height) + var(--credit-height, 24px) + 46px); }
-  #timeline { bottom: calc(var(--strip-height) + var(--credit-height, 24px) + 4px); }
+  :root { --bar-bottom: calc(var(--strip-height) + var(--credit-height, 24px) + 4px); }
   #fill-active {
     top: auto;
     right: 8px;
     left: 8px;
-    bottom: calc(var(--strip-height) + var(--credit-height, 24px) + 46px);
+    bottom: calc(var(--bar-bottom) + 42px);
     width: auto;
     padding: 6px 8px;
   }
+  /* The card takes the hint's place. */
+  body.has-fill #hint { display: none; }
   #fill-active .fill-about, #fill-active .opacity-control { display: none; }
   body.layers-open #fill-active { display: none; }
-  body:not(.has-timeline) #fill-active { bottom: calc(var(--strip-height) + var(--credit-height, 24px) + 4px); }
+  body:not(.has-timeline) #fill-active { bottom: var(--bar-bottom); }
   /* With a forecast open there's little map left, and it should stay visible. */
   body.strip-open #fill-active, body.strip-open #timeline { display: none; }
   .compare-table td { white-space: nowrap; }
@@ -793,5 +795,6 @@ body.has-timeline #readout { bottom: calc(var(--strip-height) + 78px); }
 @media (max-width: 640px) {
   #globe .maplibregl-ctrl-group { display: none; }
   #globe .maplibregl-ctrl-bottom-right .globe-credits { max-width: 100vw; font-size: 10px; text-align: left; }
-  #view-toggle { top: 12px; right: 8px; bottom: auto; padding: 5px 8px; font-size: 12px; }
+  #view-toggle { top: calc(var(--rail-height, 117px) + 8px); right: 8px; bottom: auto; padding: 5px 8px; font-size: 12px; }
+  body.layers-open #view-toggle { display: none; }
 }

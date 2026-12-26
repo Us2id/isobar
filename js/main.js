@@ -21,6 +21,7 @@ import { IsobarLayer } from './isobars.js';
 import { Panel } from './panel.js';
 import { AirportLayer, CycloneLayer, EventLayer } from './points-layers.js';
 import { PlaceSearch } from './search.js';
+import { ENDS_SOONER } from './sources.js';
 import { load, save } from './store.js';
 import { ForecastStrip } from './strip.js';
 import { Timeline } from './timeline.js';
@@ -45,11 +46,17 @@ PANE_ORDER.forEach((name, index) => {
 });
 
 // Keeps the time bar and legend clear of the map credits, which grow with the layers that are on.
-// Whichever kind of map is showing owns the credits, and the hidden one measures zero.
-const creditWatcher = new ResizeObserver(([{ target }]) => {
-  if (target.offsetHeight > 0) document.documentElement.style.setProperty('--credit-height', `${target.offsetHeight}px`);
-});
+// Whichever kind of map is showing owns the credits, and the hidden one measures zero. Both can change
+// at once, so every entry counts.
+const showSize = (name) => (entries) => {
+  for (const { target } of entries) {
+    if (target.offsetHeight > 0) document.documentElement.style.setProperty(name, `${target.offsetHeight}px`);
+  }
+};
+const creditWatcher = new ResizeObserver(showSize('--credit-height'));
 creditWatcher.observe(map.attributionControl.getContainer());
+// On a phone the panel is a bar across the top, and the map button sits under it.
+new ResizeObserver(showSize('--rail-height')).observe(byId('rail'));
 
 const notice = byId('notice');
 const baseMapMessages = {
@@ -74,7 +81,10 @@ let model = MODELS.some((item) => item.id === savedModel) ? savedModel : 'gfs';
 const prefersStillness = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const savedLayers = load('layers');
 const enabled = new Set(Array.isArray(savedLayers) ? savedLayers : prefersStillness ? [opening.radar] : ['wind', opening.radar]);
-const windStyle = { ...WIND.style, ...(load('windStyle') ?? {}) };
+// Only what the sliders change is remembered, so that everyone gets later changes to the rest.
+const WIND_SETTINGS = ['velocityScale', 'density', 'trail'];
+const windSettings = (style) => Object.fromEntries(WIND_SETTINGS.filter((key) => Number.isFinite(style?.[key])).map((key) => [key, style[key]]));
+const windStyle = { ...WIND.style, ...windSettings(load('windStyle')) };
 let windLevel = load('windLevel') ?? 'flow10';
 if (!FLOW_LEVELS.some((level) => level.id === windLevel)) windLevel = 'flow10';
 let fillOpacity = load('fillOpacity') ?? DEFAULT_FILL_OPACITY;
@@ -85,7 +95,7 @@ let fill = null;
 let fillId = null;
 const timeline = new Timeline(byId('timeline'), {
   onChange: () => updateTimedLayers(),
-  isBusy: () => service.inFlight.size > 0,
+  prepare: (time, signal) => prepareTimedLayers(time, signal),
 });
 const getTime = () => timeline.time();
 const getModel = () => model;
@@ -128,7 +138,7 @@ const windExtras = () => {
       'aria-label': label,
       onChange: (event) => {
         windStyle[key] = toStyle(Number(event.target.value));
-        save('windStyle', windStyle);
+        save('windStyle', windSettings(windStyle));
         controllers.wind.setStyle({ [key]: windStyle[key] });
       },
     });
@@ -168,6 +178,8 @@ const GLOBE_LAYERS = {
   WmsLayer: GlobeWmsLayer,
 };
 
+// Currents keep every grid point on the globe, for the eddies. leaflet-velocity, which draws the flat
+// map, holds each point as its own list, so there they are thinned like the wind.
 function makeControllers(target, kinds) {
   return {
     wind: new kinds.FlowLayer(target, service, { fieldId: windLevel, getModel, getTime, onStatus: statusFor('wind'), pane: 'wind', attribution: WIND.attribution, style: windStyle }),
@@ -184,7 +196,7 @@ function makeControllers(target, kinds) {
     alerts: new kinds.AlertsLayer(target, statusFor('alerts')),
     cyclones: new kinds.CycloneLayer(target, { onStatus: statusFor('cyclones'), onStorms: showStorms, pane: 'clickable', attribution: `Cyclones: ${link('https://www.gdacs.org/', 'GDACS')}` }),
     isobars: new kinds.IsobarLayer(target, service, { getModel, getTime, onStatus: statusFor('isobars'), pane: 'isobars', attribution: WIND.attribution }),
-    currents: new kinds.FlowLayer(target, service, { fieldId: 'currents', getModel, getTime, onStatus: statusFor('currents'), pane: 'currents', attribution: CURRENTS.attribution, style: { ...CURRENTS.style }, thin: 1 }),
+    currents: new kinds.FlowLayer(target, service, { fieldId: 'currents', getModel, getTime, onStatus: statusFor('currents'), pane: 'currents', attribution: CURRENTS.attribution, style: { ...CURRENTS.style }, thin: kinds === GLOBE_LAYERS ? 1 : 2 }),
     airports: new kinds.AirportLayer(target, {
       onStatus: statusFor('airports'),
       pane: 'clickable',
@@ -210,7 +222,7 @@ const overlayDefinitions = [
   { id: 'isobars', name: 'Pressure lines', timed: true, hint: LEGENDS.isobars.note },
   { id: 'currents', name: 'Ocean currents', timed: true, legend: LEGENDS.currents },
   { id: 'airports', name: 'Airports', legend: LEGENDS.airports },
-  { id: 'events', name: 'Fires and natural events', hint: LEGENDS.events.note },
+  { id: 'events', name: 'Natural events', hint: LEGENDS.events.note },
 ];
 
 // The kind of map showing now, and its layers.
@@ -284,11 +296,21 @@ function refreshTimelineVisibility() {
   timeline.setVisible(timedOverlay || fill instanceof FieldLayer);
 }
 
+// The layers on the map that follow the forecast time.
+const timedLayers = () => [
+  ...overlayDefinitions.filter(({ timed, id }) => timed && enabled.has(id)).map(({ id }) => controllers[id]),
+  ...(fill instanceof FieldLayer ? [fill] : []),
+];
+
 function updateTimedLayers() {
-  for (const { timed, id } of overlayDefinitions) {
-    if (timed && enabled.has(id)) controllers[id].update();
-  }
-  fill?.update();
+  for (const layer of timedLayers()) layer.update();
+}
+
+// Only fails when the forecast has ended for every layer, so neither one with a shorter forecast nor a
+// failed download holds back the rest.
+async function prepareTimedLayers(time, signal) {
+  const results = await Promise.allSettled(timedLayers().map((layer) => layer.prefetch(time, signal)));
+  if (results.length > 0 && results.every(({ reason }) => reason?.message === ENDS_SOONER)) throw results[0].reason;
 }
 
 panel = new Panel({
@@ -317,7 +339,10 @@ panel.setModel(model);
 
 // Keep the "2 min old" labels moving between data updates.
 setInterval(() => {
-  if (!document.hidden) panel.refreshStatuses();
+  if (document.hidden) return;
+  timeline.tick();
+  panel.refreshStatuses();
+  strip.refreshAges();
 }, STATUS_TICK_MS);
 
 // ---- Forecast strip ----
@@ -432,6 +457,7 @@ const showNotice = (text) => {
 };
 
 byId('locate').addEventListener('click', () => {
+  panel.closeOnPhone();
   if (!navigator.geolocation) {
     showNotice("This browser can't share your location.");
     return;

@@ -38,12 +38,16 @@ export class PlaceSearch {
     this.saved = load('places', []);
     this.recent = load('recent', []);
     this.request = null;
+    this.places = []; // what the list shows
+    this.listFor = null; // and the text it answers
     if (!Array.isArray(this.saved)) this.saved = [];
     if (!Array.isArray(this.recent)) this.recent = [];
 
     input.addEventListener('input', () => this.onInput());
     input.addEventListener('focus', () => this.onInput());
     input.addEventListener('keydown', (event) => {
+      // Enter also confirms a word while typing Japanese or Chinese. Safari only marks that with 229.
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         input.value = '';
         this.close();
@@ -51,7 +55,7 @@ export class PlaceSearch {
       }
       if (event.key === 'Enter') {
         event.preventDefault();
-        this.list.querySelector('button')?.click();
+        this.pickFirst();
       }
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -82,13 +86,37 @@ export class PlaceSearch {
   }
 
   close() {
+    this.stopSearching();
+    this.listFor = null;
     this.list.hidden = true;
     this.input.setAttribute('aria-expanded', 'false');
   }
 
-  onInput() {
+  // A search still on its way must not reopen the list, or replace a newer one.
+  stopSearching() {
     clearTimeout(this.timer);
     this.request?.abort();
+    this.request = null;
+    this.pickWhenReady = false;
+  }
+
+  // Enter takes the top result for what's typed now. If those results aren't here yet it waits for
+  // them, rather than taking one from an earlier search.
+  pickFirst() {
+    const text = this.input.value.trim();
+    if (!text && this.list.hidden) return;
+    if (this.listFor !== text) this.onInput(); // coordinates, saved and recent places are listed at once
+    if (this.listFor === text) {
+      if (this.places.length > 0) this.pick(this.places[0]);
+    } else if (text.length >= 2) {
+      this.stopSearching();
+      this.pickWhenReady = true;
+      this.search(text);
+    }
+  }
+
+  onInput() {
+    this.stopSearching();
     const text = this.input.value.trim();
     if (!text) {
       this.showSuggestions();
@@ -96,7 +124,7 @@ export class PlaceSearch {
     }
     const coordinates = parseCoordinates(text);
     if (coordinates) {
-      this.render([{ title: null, places: [coordinates] }]);
+      this.render([{ title: null, places: [coordinates] }], text);
       return;
     }
     if (text.length < 2) {
@@ -110,7 +138,7 @@ export class PlaceSearch {
     const sections = [];
     if (this.saved.length) sections.push({ title: 'Saved', places: this.saved });
     if (this.recent.length) sections.push({ title: 'Recent', places: this.recent });
-    if (sections.length) this.render(sections);
+    if (sections.length) this.render(sections, '');
     else this.close();
   }
 
@@ -124,15 +152,18 @@ export class PlaceSearch {
       const { results } = await response.json();
       if (this.request !== request) return;
       const places = geocoderResults(results);
-      this.render([{ title: null, places, empty: `No places found for "${text}".` }]);
+      this.render([{ title: null, places, empty: `No places found for "${text}".` }], text);
+      if (this.pickWhenReady && places.length > 0) this.pick(places[0]);
     } catch {
       if (this.request === request && !request.signal.aborted) {
-        this.render([{ title: null, places: [], empty: "Search isn't responding. You can type coordinates instead, like 19.07, 72.87." }]);
+        this.render([{ title: null, places: [], empty: "Search isn't responding. You can type coordinates instead, like 19.07, 72.87." }], null);
       }
     }
   }
 
-  render(sections) {
+  render(sections, text) {
+    this.places = sections.flatMap(({ places }) => places);
+    this.listFor = text;
     const nodes = sections.flatMap(({ title, places, empty }) => [
       title ? el('li', { class: 'place-title', text: title }) : null,
       ...(places.length === 0 && empty ? [el('li', { class: 'place-empty', text: empty })] : []),
