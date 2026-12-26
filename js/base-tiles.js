@@ -4,9 +4,15 @@
 import { Turns } from './jobs.js';
 
 export const WORLD_ZOOM = 4;
+export const LAST_ZOOM = 10; // the closest the map goes
 
 export const DETAIL_HOST = 'https://tiles.versatiles.org';
-const DETAIL = `${DETAIL_HOST}/tiles/osm/{z}/{x}/{y}`;
+export const DETAIL = `${DETAIL_HOST}/tiles/osm/{z}/{x}/{y}`;
+// Around these places, as [west, south, east, north], the site draws borders from a file of its own, and leaves
+// out the map services'. tools/build-world.js makes that file, from the lines in tools/own-borders.json.
+export const BORDERS_PACK = 'borders';
+const OWN_BORDERS = [[72.3, 32.1, 80.6, 37.3], [91.4, 27.6, 92, 28]];
+const BORDER_LAYERS = ['boundary', 'boundaries']; // what the two services call them
 const BACKUP = 'https://tiles.openfreemap.org/planet'; // says where this week's tiles are
 const STALL_MS = 8_000;
 const RETRY_WAIT_MS = 500;
@@ -36,6 +42,49 @@ export function readPack(buffer) {
   const places = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length)));
   const from = 4 + length;
   return new Map(Object.entries(places).map(([id, [start, end]]) => [id, buffer.slice(from + start, from + end)]));
+}
+
+function isNearOwnBorders(z, x, y) {
+  const lng = (column) => (column / 2 ** z) * 360 - 180;
+  const lat = (row) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / 2 ** z))) * 180) / Math.PI;
+  return OWN_BORDERS.some(([west, south, east, north]) => lng(x) < east && lng(x + 1) > west && lat(y + 1) < north && lat(y) > south);
+}
+
+// Puts our borders into a tile in place of its own. A vector tile is a list of layers, each with a name.
+export function swapBorders(tile, borders) {
+  const bytes = new Uint8Array(tile);
+  let at = 0;
+  const number = () => {
+    let value = 0;
+    let scale = 1;
+    let byte;
+    do {
+      byte = bytes[at++];
+      value += (byte & 0x7f) * scale;
+      scale *= 128;
+    } while (byte & 0x80);
+    return value;
+  };
+  const kept = [];
+  while (at < bytes.length) {
+    const start = at;
+    if (number() !== 26) throw new Error("That isn't a vector tile"); // 26 marks a layer
+    const size = number();
+    const end = at + size;
+    let name = null;
+    while (at < end && name === null) {
+      const tag = number();
+      if ((tag & 7) === 0) number();
+      else {
+        const length = (tag & 7) === 2 ? number() : (tag & 7) === 1 ? 8 : 4;
+        if (tag === 10) name = new TextDecoder().decode(bytes.subarray(at, at + length));
+        at += length;
+      }
+    }
+    if (!BORDER_LAYERS.includes(name)) kept.push(bytes.subarray(start, end));
+    at = end;
+  }
+  return new Blob([...kept, borders]).arrayBuffer();
 }
 
 const wait = (ms, signal) => new Promise((resolve, reject) => {
@@ -131,13 +180,8 @@ export class BaseTiles {
   async tile(z, x, y, signal) {
     if (z > WORLD_ZOOM) {
       await wait(this.settleMs, signal);
-      try {
-        return await this.fromServers(z, x, y, signal);
-      } catch {
-        signal?.throwIfAborted();
-        await wait(this.secondRoundMs, signal);
-        return this.fromServers(z, x, y, signal);
-      }
+      const [tile, borders] = await Promise.all([this.closeTile(z, x, y, signal), this.ownBorders(z, x, y, signal)]);
+      return borders ? swapBorders(tile, borders) : tile;
     }
     // The site's own, or else a map server's. One of them has to come, because there's no coarser map to show.
     return keepTrying(async () => {
@@ -149,6 +193,24 @@ export class BaseTiles {
         return this.fromServers(z, x, y, signal);
       }
     }, { waitMs: this.retryWaitMs, signal });
+  }
+
+  async closeTile(z, x, y, signal) {
+    try {
+      return await this.fromServers(z, x, y, signal);
+    } catch {
+      signal?.throwIfAborted();
+      await wait(this.secondRoundMs, signal);
+      return this.fromServers(z, x, y, signal);
+    }
+  }
+
+  // The borders of a tile where the site draws them itself. Until they're here, the map goes on showing the
+  // coarser tile, which has them already.
+  async ownBorders(z, x, y, signal) {
+    if (!isNearOwnBorders(z, x, y)) return null;
+    const pack = await keepTrying(() => this.pack(BORDERS_PACK), { waitMs: this.retryWaitMs, signal });
+    return pack.get(`${z}/${x}/${y}`) ?? null;
   }
 
   pack(name) {

@@ -3,9 +3,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { nameFeatures } from '../js/basemap.js';
-import { BaseTiles, download, keepTrying, packName, readPack, WORLD_ZOOM } from '../js/base-tiles.js';
-import { area, namesIn, packTiles, simplify, simplifyRing, slimTile } from '../tools/build-world.js';
+import { BaseTiles, BORDERS_PACK, download, keepTrying, LAST_ZOOM, packName, readPack, swapBorders, WORLD_ZOOM } from '../js/base-tiles.js';
+import { namesIn, packTiles, slimTile } from '../tools/build-world.js';
 import { readTile, writeTile } from '../tools/mvt.js';
+import { withOwnBorders } from '../tools/own-borders.js';
+import { area, nearestOn, simplify, simplifyRing } from '../tools/shapes.js';
 
 const DATA = new URL('../data/', import.meta.url);
 const bufferOf = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -25,7 +27,7 @@ test('the world map has every tile the opening views need', () => {
     }
   }
   assert.equal([...files.values()].reduce((sum, tiles) => sum + tiles.size, 0), 341);
-  assert.deepEqual(readdirSync(DATA).filter((entry) => entry.endsWith('.gz')).sort(), [...files.keys()].map((name) => `${name}.gz`).sort(), 'and no file is left over');
+  assert.deepEqual(readdirSync(DATA).filter((entry) => entry.endsWith('.gz')).sort(), [...files.keys(), BORDERS_PACK].map((name) => `${name}.gz`).sort(), 'and no file is left over');
 });
 
 test('the opening map stays small', () => {
@@ -41,12 +43,96 @@ test('the world map shows sea where there is sea, and draws borders', () => {
     for (let y = 0; y < 4; y++) {
       const { water, boundary } = readTile(new Uint8Array(world.get(`2/${x}/${y}`)));
       sea += water.features.reduce((sum, { parts }) => sum + parts.reduce((total, ring) => total + area(ring), 0), 0) / 4096 ** 2;
-      borders += boundary?.features.length ?? 0;
+      borders += boundary?.features.reduce((sum, { parts }) => sum + parts.length, 0) ?? 0;
     }
   }
   // Two thirds of the map's square is water. The tiles overlap a little at their edges.
   assert.ok(sea / 16 > 0.6 && sea / 16 < 0.75, `${sea / 16}`);
-  assert.ok(borders >= 10);
+  assert.ok(borders >= 100);
+});
+
+// The country borders a straight way from one place to another crosses, on the tiles of one zoom. Undefined if the
+// way leaves the tiles there are.
+function bordersCrossed(tileAt, z, from, to) {
+  const place = ([lng, lat]) => [((lng + 180) / 360) * 2 ** z, ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z];
+  const [a, b] = [place(from), place(to)];
+  const side = ([px, py], [qx, qy], [rx, ry]) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+  let count = 0;
+  for (let x = Math.floor(Math.min(a[0], b[0])); x <= Math.max(a[0], b[0]); x++) {
+    for (let y = Math.floor(Math.min(a[1], b[1])); y <= Math.max(a[1], b[1]); y++) {
+      const tile = tileAt(z, x, y);
+      if (!tile) return undefined;
+      for (const { props, parts } of readTile(new Uint8Array(tile)).boundary?.features ?? []) {
+        if (props.admin_level !== 2) continue;
+        for (const line of parts) {
+          for (let i = 1; i < line.length; i++) {
+            const [p, q] = [line[i - 1], line[i]].map(([px, py]) => [x + px / 4096, y + py / 4096]);
+            if (side(a, b, p) > 0 === side(a, b, q) > 0 || side(p, q, a) > 0 === side(p, q, b) > 0) continue;
+            // Lines run on a little past the edge of a tile, so only the tile the crossing lies in counts it.
+            const along = side(p, q, a) / (side(p, q, a) - side(p, q, b));
+            const at = [a[0] + along * (b[0] - a[0]), a[1] + along * (b[1] - a[1])];
+            if (Math.floor(at[0]) === x && Math.floor(at[1]) === y) count += 1;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
+test('the site\'s own borders hold at every zoom', () => {
+  const files = new Map();
+  const tileAt = (z, x, y) => {
+    const name = z <= WORLD_ZOOM ? packName(z, x, y) : BORDERS_PACK;
+    if (!files.has(name)) files.set(name, file(name));
+    return files.get(name).get(`${z}/${x}/${y}`);
+  };
+  const center = [74.8, 34.08];
+  const together = [[74.31, 35.92], [75.63, 35.3], [73.6, 34.3], [73.75, 33.15], [77.58, 34.16], [76.6, 36.0], [77.1, 35.42], [79.6, 35.2], [79.2, 34.7], [74.87, 32.73]];
+  const apart = [[[73.75, 33.15], [73.73, 32.93]], [[73.6, 34.3], [73.22, 34.15]], [[79.6, 35.2], [79.92, 37.11]], [[79.2, 34.7], [80.7, 34.6]], [[74.31, 35.92], [71.79, 35.85]]];
+  for (let z = 0; z <= LAST_ZOOM; z++) {
+    // On the farthest zooms, only places well away from the border are sure to be on their side of it.
+    for (const place of z < 2 ? together.slice(0, 5) : together) assert.equal(bordersCrossed(tileAt, z, center, place), 0, `zoom ${z}: nothing between ${center} and ${place}`);
+    for (const [here, there] of apart) {
+      const crossed = bordersCrossed(tileAt, z, here, there);
+      // Far out, a place close to the border can fall on the other side of its simplified line.
+      if (crossed !== undefined && z >= 4) assert.equal(crossed % 2, 1, `zoom ${z}: a border between ${here} and ${there}`);
+    }
+  }
+});
+
+test('no border around its own ends in the middle of nowhere', () => {
+  // The zooms whose country and state borders are both drawn.
+  for (const [z, ...tiles] of [[4, [11, 6]], [7, [91, 50], [92, 50]], [8, [180, 101], [181, 101], [184, 101]]]) {
+    const pack = z <= WORLD_ZOOM ? file(packName(z, ...tiles[0])) : file(BORDERS_PACK);
+    for (const [x, y] of tiles) {
+      const lines = readTile(new Uint8Array(pack.get(`${z}/${x}/${y}`))).boundary.features.flatMap(({ parts }) => parts);
+      const [left, right] = [72.3, 80.6].map((lng) => (((lng + 180) / 360) * 2 ** z - x) * 4096);
+      const [top, bottom] = [37.3, 32.1].map((lat) => (((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z - y) * 4096);
+      for (const line of lines) {
+        for (const [end, rest] of [[line[0], line.slice(3)], [line.at(-1), line.slice(0, -3)]]) {
+          const [px, py] = end;
+          if (px <= 0 || py <= 0 || px >= 4096 || py >= 4096 || px < left || px > right || py < top || py > bottom) continue;
+          const others = [...lines.filter((other) => other !== line), rest].filter((other) => other.length > 1);
+          assert.ok(nearestOn(others, end).distance < 12, `${z}/${x}/${y}: a line ends at ${end}`);
+        }
+      }
+    }
+  }
+});
+
+test('other borders go on to the site\'s own', () => {
+  // At zoom 8, a line that runs through the area, and one that only ends at its edge.
+  const place = { z: 8, x: 180, y: 101 };
+  const lines = withOwnBorders([{ level: 2, points: [[0, 2000], [4096, 2000]] }], place, 5);
+  const isLevel = ([[ax, ay], [bx, by]]) => ay === 2000 && by === 2000 && Math.abs(bx - ax) > 100;
+  const pairs = lines.flatMap(({ points }) => points.slice(1).map((point, i) => [points[i], point])).filter(isLevel);
+  assert.equal(pairs.length, 1, 'only the stretch before the new border is left of it');
+  const outside = lines.find(({ points }) => points[0][0] === 0 && points[0][1] === 2000);
+  assert.ok(outside.points.at(-1)[0] > 1000 && outside.points.at(-1)[0] < 3500);
+  const ends = outside.points.at(-1);
+  const meets = lines.some((line) => line !== outside && line.points.some((point, i, all) => i > 0 && Math.hypot(point[0] - ends[0], point[1] - ends[1]) + Math.hypot(all[i - 1][0] - ends[0], all[i - 1][1] - ends[1]) - Math.hypot(point[0] - all[i - 1][0], point[1] - all[i - 1][1]) < 1));
+  assert.ok(meets, 'and what stays goes on to the new border');
 });
 
 test('the list of names has the places people look for, each in its spot', () => {
@@ -63,6 +149,9 @@ test('the list of names has the places people look for, each in its spot', () =>
   const { features } = nameFeatures(rows);
   assert.deepEqual(features[3].properties.order, 3, 'the more important of two colliding names comes first');
   assert.equal(features[0].geometry.type, 'Point');
+  // Of two countries the tiles rank the same, the one with more people gets the room.
+  const place = (name) => rows.indexOf(find('country', name));
+  for (const [more, fewer] of [['Germany', 'Belgium'], ['United States', 'Canada'], ['Belgium', 'Bangladesh']]) assert.ok(place(more) < place(fewer), `${more} before ${fewer}`);
 });
 
 // ---- Making them ----
@@ -89,10 +178,10 @@ test('keeps only what the map draws', () => {
     boundary: { extent: 4096, features: [line({ admin_level: 2, maritime: 0 }), line({ admin_level: 2, maritime: 1 }), line({ admin_level: 4, maritime: 0 }), line({ class: 'aboriginal_lands' })] },
     transportation: { extent: 4096, features: [line({ class: 'motorway' })] },
   };
-  const far = slimTile(tile, 2);
+  const far = slimTile(tile, { z: 2, x: 0, y: 0 });
   assert.equal(far.water.features[0].parts.length, 2, 'an island 2 units across is far too small to see');
   assert.deepEqual(far.boundary.features.map(({ props }) => props), [{ admin_level: 2 }], 'no lines at sea, and states only closer in');
-  assert.deepEqual(slimTile(tile, 3).boundary.features.map(({ props }) => props.admin_level), [2, 4]);
+  assert.deepEqual(slimTile(tile, { z: 3, x: 0, y: 0 }).boundary.features.map(({ props }) => props.admin_level), [2, 4]);
   assert.equal(far.transportation, undefined);
 });
 
@@ -135,6 +224,43 @@ test('asks a map server only for closer tiles, or if the file does not come', as
 test('reads its own files even if a web server has unpacked them on the way', async () => {
   const { tiles } = servers(() => new Response(packTiles([['0/0/0', tileBytes('whole world')]])));
   assert.equal(text(await tiles.tile(0, 0, 0)), 'whole world');
+});
+
+const layerOf = (name, level) => writeTile({ [name]: { extent: 4096, features: [{ type: 2, props: { admin_level: level }, parts: [[[0, 0], [9, 9]]] }] } });
+const joinedTile = (...layers) => bufferOf(Buffer.concat(layers));
+
+test('puts its own borders into a tile, and leaves everything else in it alone', async () => {
+  const roads = layerOf('streets', 1);
+  for (const theirs of ['boundaries', 'boundary']) {
+    const tile = await swapBorders(joinedTile(layerOf('ocean', 3), layerOf(theirs, 2), roads), layerOf('boundary', 4));
+    const layers = readTile(new Uint8Array(tile));
+    assert.deepEqual(Object.keys(layers), ['ocean', 'streets', 'boundary']);
+    assert.equal(layers.boundary.features[0].props.admin_level, 4);
+  }
+  assert.equal((await swapBorders(new ArrayBuffer(0), new Uint8Array())).byteLength, 0);
+  assert.throws(() => swapBorders(bufferOf(Buffer.from('<html>')), new Uint8Array()), /vector tile/);
+});
+
+test('swaps borders only in the tiles it has its own for, and shows none until it has them', async () => {
+  let isReady = false;
+  const theirs = joinedTile(layerOf('ocean', 3), layerOf('boundaries', 2));
+  const own = gzipSync(packTiles([['7/90/50', layerOf('boundary', 4)]]));
+  const { asked, tiles } = servers((url) => {
+    if (!url.endsWith('borders.gz')) return new Response(theirs);
+    if (!isReady) throw new TypeError('Failed to fetch');
+    return new Response(own);
+  });
+  const names = async (...tile) => Object.keys(readTile(new Uint8Array(await tiles.tile(...tile))));
+  assert.deepEqual(await names(7, 20, 50), ['ocean', 'boundaries']);
+  assert.ok(!asked.some((url) => url.endsWith('borders.gz')), 'nobody else downloads that file');
+  let shown = null;
+  const waiting = names(7, 90, 50).then((layers) => { shown = layers; });
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.equal(shown, null, 'the map keeps the coarser tile meanwhile');
+  isReady = true;
+  await waiting;
+  assert.deepEqual(shown, ['ocean', 'boundary']);
+  assert.deepEqual(await names(7, 91, 50), ['ocean', 'boundaries'], 'a tile next door that needs nothing of its own');
 });
 
 test('nothing to show there is an answer, not a failure', async () => {

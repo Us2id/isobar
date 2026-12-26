@@ -5,8 +5,10 @@
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { packName, WORLD_ZOOM } from '../js/base-tiles.js';
+import { BORDERS_PACK, DETAIL, LAST_ZOOM, packName, WORLD_ZOOM } from '../js/base-tiles.js';
 import { readTile, writeTile } from './mvt.js';
+import { hasOwnBorders, withOwnBorders } from './own-borders.js';
+import { area, simplify, simplifyRing } from './shapes.js';
 
 const SERVICE = 'https://tiles.openfreemap.org/planet';
 const AT_ONCE = 8;
@@ -22,54 +24,6 @@ const RIVERS_FROM = 4;
 const TOLERANCE = 2;
 const SMALLEST = 12;
 
-function distanceToLine([x, y], [ax, ay], [bx, by]) {
-  const length = Math.hypot(bx - ax, by - ay);
-  if (length === 0) return Math.hypot(x - ax, y - ay);
-  return Math.abs((bx - ax) * (ay - y) - (ax - x) * (by - ay)) / length;
-}
-
-// Leaves out the points a line hardly needs (Douglas-Peucker).
-export function simplify(points, tolerance) {
-  const keep = new Set([0, points.length - 1]);
-  const stretches = [[0, points.length - 1]];
-  while (stretches.length > 0) {
-    const [from, to] = stretches.pop();
-    let farthest = 0;
-    let at = 0;
-    for (let i = from + 1; i < to; i++) {
-      const distance = distanceToLine(points[i], points[from], points[to]);
-      if (distance > farthest) [farthest, at] = [distance, i];
-    }
-    if (farthest <= tolerance) continue;
-    keep.add(at);
-    stretches.push([from, at], [at, to]);
-  }
-  return points.filter((_, i) => keep.has(i));
-}
-
-// The same for a closed ring, which first needs cutting in two at the point farthest from its start.
-export function simplifyRing(ring, tolerance) {
-  let far = 0;
-  let cut = 0;
-  ring.forEach(([x, y], i) => {
-    const distance = Math.hypot(x - ring[0][0], y - ring[0][1]);
-    if (distance > far) [far, cut] = [distance, i];
-  });
-  const there = simplify(ring.slice(0, cut + 1), tolerance);
-  const back = simplify([...ring.slice(cut), ring[0]], tolerance);
-  return [...there, ...back.slice(1, -1)];
-}
-
-// Positive for an outer ring and negative for a hole, as the tile format has it.
-export function area(ring) {
-  let sum = 0;
-  ring.forEach(([x, y], i) => {
-    const [nextX, nextY] = ring[(i + 1) % ring.length];
-    sum += x * nextY - nextX * y;
-  });
-  return sum / 2;
-}
-
 function slimPolygon(parts) {
   const out = [];
   let outerKept = false;
@@ -84,7 +38,19 @@ function slimPolygon(parts) {
   return out;
 }
 
-export function slimTile(tile, z) {
+// The country and state borders of a tile, leaving out lines at sea, which only add clutter under the weather.
+// The map services name the layer that holds them differently.
+function borderFeatures(layer, place, tolerance) {
+  let lines = (layer?.features ?? [])
+    .filter(({ type, props }) => type === LINE && !props.maritime && (props.admin_level === 2 || (props.admin_level === 4 && place.z >= STATES_FROM)))
+    .flatMap(({ props, parts }) => parts.map((points) => ({ level: props.admin_level, points: simplify(points, tolerance) })));
+  if (hasOwnBorders(place)) lines = withOwnBorders(lines, place, tolerance).filter(({ level }) => level === 2 || place.z >= STATES_FROM);
+  return [2, 4].map((level) => ({ type: LINE, props: { admin_level: level }, parts: lines.filter((line) => line.level === level).map(({ points }) => points).filter((points) => points.length > 1) }))
+    .filter(({ parts }) => parts.length > 0);
+}
+
+export function slimTile(tile, place) {
+  const { z } = place;
   const pick = (layer, type, wanted, props = () => ({})) => (tile[layer]?.features ?? [])
     .filter((feature) => feature.type === type && wanted(feature.props))
     .map((feature) => ({
@@ -97,8 +63,7 @@ export function slimTile(tile, z) {
     water: pick('water', POLYGON, () => true),
     ice: pick('landcover', POLYGON, ({ subclass }) => subclass === 'ice_shelf'),
     waterway: z >= RIVERS_FROM ? pick('waterway', LINE, () => true) : [],
-    // Lines out at sea only add clutter under the weather.
-    boundary: pick('boundary', LINE, ({ admin_level: level, maritime }) => !maritime && (level === 2 || (level === 4 && z >= STATES_FROM)), ({ admin_level: level }) => ({ admin_level: level })),
+    boundary: borderFeatures(tile.boundary, place, TOLERANCE),
   };
   return Object.fromEntries(Object.entries(layers).map(([name, features]) => [name, { extent: 4096, features }]));
 }
@@ -106,8 +71,18 @@ export function slimTile(tile, z) {
 // Every name once, although the tiles repeat each one in all the tiles around it. They list the more important
 // places first, and that order decides which of two names shows where both don't fit.
 const NAMED = ['continent', 'country', 'state', 'city'];
-// These share the map with the continents they're made of.
-const LEFT_OUT = ['Americas', 'Eurasia', 'Afro-Eurasia'];
+// The first three share the map with the continents they're made of, the others with the states they're part of here.
+const LEFT_OUT = ['Americas', 'Eurasia', 'Afro-Eurasia', 'Azad Kashmir', 'Gilgit-Baltistan'];
+// The tiles give all of these the same rank, so they come in order of how many people live there. Otherwise a
+// small globe has room for Belgium, but not for Germany. The last one's long name would take up its neighbors' room.
+const MOST_PEOPLE = [
+  'India', 'China', 'United States', 'Indonesia', 'Pakistan', 'Nigeria', 'Brazil', 'Russia', 'Ethiopia', 'Mexico', 'Japan', 'Egypt', 'Philippines',
+  'Vietnam', 'Iran', 'Turkey', 'Germany', 'United Kingdom', 'France', 'South Africa', 'Italy', 'Kenya', 'Colombia', 'South Korea', 'Spain',
+  'Argentina', 'Canada', 'Saudi Arabia', 'Peru', 'Australia', 'Chile', 'Belgium', 'Papua New Guinea', 'Portugal', 'New Zealand',
+  'Democratic Republic of the Congo',
+];
+// At most this zoom, the map shows a tile at 512 pixels, so 8 units are one.
+const CLOSE_TOLERANCE = 5;
 
 export function namesIn(tile, { z, x, y }, wanted = NAMED) {
   const { extent, features } = tile.place ?? { features: [] };
@@ -147,11 +122,25 @@ async function getTile(template, { z, x, y }) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!response.ok) throw new Error(`${url} returned ${response.status}`);
-      return readTile(new Uint8Array(await response.arrayBuffer()));
+      return readTile(new Uint8Array(await response.arrayBuffer())); // nothing in it means an empty tile
     } catch (error) {
       if (attempt === 2) throw error;
     }
   }
+}
+
+// Closer in, the page takes its tiles from the map services, but not their borders where it has its own. This
+// makes a tile of nothing but borders for each of those places.
+export const closeTile = (tile, place) => ({ boundary: { extent: 4096, features: borderFeatures(tile.boundaries, place, CLOSE_TOLERANCE) } });
+
+function closePlaces() {
+  const found = [];
+  let around = [{ z: 0, x: 0, y: 0 }];
+  for (let z = 1; z <= LAST_ZOOM; z++) {
+    around = around.flatMap(({ x, y }) => [[0, 0], [1, 0], [0, 1], [1, 1]].map(([right, down]) => ({ z, x: x * 2 + right, y: y * 2 + down }))).filter(hasOwnBorders);
+    if (z > WORLD_ZOOM) found.push(...around);
+  }
+  return found;
 }
 
 async function main() {
@@ -166,7 +155,7 @@ async function main() {
     while (waiting.length > 0) {
       const place = waiting.shift();
       const tile = await getTile(template, place);
-      slim.set(`${place.z}/${place.x}/${place.y}`, writeTile(slimTile(tile, place.z)));
+      slim.set(`${place.z}/${place.x}/${place.y}`, writeTile(slimTile(tile, place)));
       if (place.z === CONTINENTS_ZOOM) found.set(place, namesIn(tile, place, ['continent']));
       if (place.z === WORLD_ZOOM) found.set(place, namesIn(tile, place, NAMED.slice(1)));
     }
@@ -184,11 +173,23 @@ async function main() {
     packs.get(name).push([`${z}/${x}/${y}`, slim.get(`${z}/${x}/${y}`)]);
   }
   for (const [name, tiles] of packs) save(`${name}.gz`, gzipSync(packTiles(tiles), { level: 9 }));
+  const close = closePlaces();
+  const closeTiles = new Map();
+  const waitingClose = [...close];
+  await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+    while (waitingClose.length > 0) {
+      const place = waitingClose.shift();
+      closeTiles.set(place, writeTile(closeTile(await getTile(DETAIL, place), place)));
+    }
+  }));
+  save(`${BORDERS_PACK}.gz`, gzipSync(packTiles(close.map((place) => [`${place.z}/${place.x}/${place.y}`, closeTiles.get(place)])), { level: 9 }));
+  const people = ([kind, name]) => (kind === 'country' && MOST_PEOPLE.includes(name) ? MOST_PEOPLE.indexOf(name) : MOST_PEOPLE.length);
   const weight = ([kind, , , , rank]) => NAMED.indexOf(kind) * 100 + rank;
-  const names = places.flatMap((place) => found.get(place) ?? []).filter(([, name]) => !LEFT_OUT.includes(name)).sort((a, b) => weight(a) - weight(b));
+  const names = places.flatMap((place) => found.get(place) ?? []).filter(([, name]) => !LEFT_OUT.includes(name))
+    .sort((a, b) => weight(a) - weight(b) || people(a) - people(b));
   const text = `[\n${names.map((name) => JSON.stringify(name)).join(',\n')}\n]\n`;
   save('names.json', text, gzipSync(text).length);
   console.log(`${names.length} names`);
 }
 
-if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

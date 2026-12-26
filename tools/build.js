@@ -71,7 +71,7 @@ export const makeAll = () => ({
   'app.css': packStyles(['vendor/maplibre-gl/maplibre-gl.css', 'css/style.css']),
 });
 
-if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   mkdirSync(new URL('dist/', ROOT), { recursive: true });
   for (const [name, text] of Object.entries(makeAll())) {
     writeFileSync(new URL(`dist/${name}`, ROOT), text);

@@ -1,6 +1,8 @@
 // How the base map looks: a dark night chart, so that weather colors stand out. It began as OpenFreeMap's blue
 // "fiord" style, and is kept here so that drawing the map waits for nobody else. Labels are drawn with the
 // device's own fonts, for the same reason: a font that doesn't arrive would hold back the coastlines too.
+import { LAST_ZOOM, WORLD_ZOOM } from './base-tiles.js';
+
 const LAND = '#1f2e45';
 const WATER = '#101d31';
 const LABEL_FONT = ['Helvetica Neue', 'Arial', 'Noto Sans'];
@@ -75,7 +77,9 @@ const GROUND = [
 ];
 
 const AT_SEA = ['match', ['to-string', ['get', 'maritime']], ['1', 'true'], true, false];
-const level = (number) => ['all', ['==', ['get', 'admin_level'], number], ['!', AT_SEA]];
+// OpenFreeMap also holds lines that only one country draws, over borders everyone else has elsewhere.
+const ONE_SIDED = ['all', ['has', 'claimed_by'], ['!=', ['get', 'claimed_by'], 'IN']];
+const level = (number) => ['all', ['==', ['get', 'admin_level'], number], ['!', AT_SEA], ['!', ONE_SIDED]];
 
 const BORDERS = [
   { id: 'state-border', source: 'outline', 'source-layer': 'boundary', maxzoom: DETAILED_STATES_FROM, filter: level(4), ...STATE_BORDER },
@@ -162,9 +166,9 @@ export function baseStyle() {
   return structuredClone({
     version: 8,
     sources: {
-      base: { type: 'vector', tiles, maxzoom: 14 },
+      base: { type: 'vector', tiles, maxzoom: LAST_ZOOM },
       // The site's own world map alone, drawn larger when closer. For what the closer tiles leave out.
-      outline: { type: 'vector', tiles, maxzoom: 4 },
+      outline: { type: 'vector', tiles, maxzoom: WORLD_ZOOM },
       names: { type: 'geojson', data: `${NAMES_SCHEME}://all` },
     },
     layers: [...GROUND, ...BORDERS, ...PLACE_LADDER.flatMap(nameLayers)],
