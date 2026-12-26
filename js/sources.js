@@ -71,7 +71,8 @@ const gfsFile = (run, hour, resolution) => {
   const cycle = cycleOf(run);
   return `${NOAA_GFS}/gfs.${yyyymmdd(run)}/${cycle}/atmos/gfs.t${cycle}z.pgrb2.${resolution}.f${pad(hour, 3)}`;
 };
-// The same GFS grid with only every 2nd or 4th point, for about a third and a tenth of the download.
+// The same GFS grid with only every 2nd or 4th point, for about a third and a tenth of the download. NOAA
+// makes these for every third hour only.
 const GFS_THINNED = { 2: '0p50', 4: '1p00' };
 
 // ECMWF's files, from its public copy on Google Cloud first. The copy has the same paths, is a minute
@@ -91,8 +92,6 @@ export const PRODUCTS = {
     maxHours: 384,
     step: hourlyThenThreeHourly,
     fileUrl: (run, hour) => gfsFile(run, hour, '0p25'),
-    // Only every third hour has the thinned files.
-    thinUrl: (run, hour, thin) => (hour % 3 === 0 && GFS_THINNED[thin] ? gfsFile(run, hour, GFS_THINNED[thin]) : null),
   },
   wave: {
     ...noaa,
@@ -153,6 +152,17 @@ export const PRODUCTS = {
     fileUrl: (run, hour) => `${ECMWF_DATA}/${yyyymmdd(run)}/${cycleOf(run)}z/aifs-single/0p25/oper/${yyyymmddhh(run)}0000-${hour}h-oper-fc.grib2`,
   },
 };
+
+const SMALL_GFS = Object.fromEntries(Object.entries(GFS_THINNED).map(([thin, resolution]) => [thin, {
+  ...PRODUCTS.gfs,
+  step: everyHours(3),
+  fileUrl: (run, hour) => gfsFile(run, hour, resolution),
+}]));
+
+// A product as a layer should read it when it needs only every `thin`-th point: from the smaller files if
+// there are any, which hold just those points already.
+export const productFor = (id, thin = 1) => (id === 'gfs' && SMALL_GFS[thin]) || PRODUCTS[id];
+export const hasSmallFiles = (id, thin) => productFor(id, thin) !== PRODUCTS[id];
 
 const lastHour = ({ maxHours }, run) => (typeof maxHours === 'function' ? maxHours(run) : maxHours);
 

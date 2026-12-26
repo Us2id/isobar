@@ -73,28 +73,3 @@ test('only limits tile loading for a single regional box', () => {
   assert.equal(leafletBounds([CONUS, GUAM]), undefined);
   assert.equal(leafletBounds({ west: -180, east: 180, south: -70, north: 70 }), undefined);
 });
-
-test('adapts the base map without disturbing anything else', async () => {
-  const { adaptStyle } = await import('../js/basemap.js');
-  const twoScripts = ['case', ['has', 'name:nonlatin'], ['concat', ['get', 'name:latin'], '\n', ['get', 'name:nonlatin']], ['get', 'name']];
-  const style = {
-    layers: [
-      { id: 'background', paint: { 'background-color': '#45516E' } },
-      { id: 'water', paint: { 'fill-color': '#38435C', 'fill-opacity': 0.5 } },
-      { id: 'place_city', paint: { 'text-color': 'white' }, layout: { 'text-field': twoScripts, 'text-size': 12 } },
-      { id: 'highway_ref', layout: { 'text-field': ['to-string', ['get', 'ref']] } },
-      { id: 'boundary', type: 'line' },
-    ],
-  };
-  const { layers } = adaptStyle(style);
-  const find = (id) => layers.find((layer) => layer.id === id);
-  const [background, water, city, road, boundary] = [find('background'), find('water'), find('place-city-3'), find('highway_ref'), find('boundary')];
-  assert.notEqual(background.paint['background-color'], '#45516E');
-  assert.notEqual(water.paint['fill-color'], '#38435C');
-  assert.equal(water.paint['fill-opacity'], 0.5);
-  assert.deepEqual(city.paint, { 'text-color': 'white' });
-  assert.equal(city.layout['text-size'], 12);
-  assert.ok(!JSON.stringify(city.layout['text-field']).includes('nonlatin'));
-  assert.deepEqual(road.layout['text-field'], ['to-string', ['get', 'ref']]);
-  assert.deepEqual(boundary, { id: 'boundary', type: 'line' });
-});

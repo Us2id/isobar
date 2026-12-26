@@ -85,3 +85,108 @@ test('asking again for the same thing does not restart its download', async () =
   assert.equal(await first, null);
   assert.equal(await second, 'grid');
 });
+
+// A service whose answers come when the test gives them. Each is known by its model and spacing.
+function answering() {
+  const asked = new Map();
+  const load = (fieldId, model, time, thin, signal) => new Promise((resolve, reject) => {
+    asked.set(`${model} ${thin}`, { answer: resolve, fail: reject, signal });
+    signal.addEventListener('abort', () => reject(signal.reason));
+  });
+  return { asked, load };
+}
+const COARSE = { model: 'gfs', thin: 4, note: 'coarse' };
+const OTHER_MODEL = { model: 'ecmwf', thin: 1, note: 'other', afterMs: 40 };
+const after = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+function layer(service, stopgaps) {
+  const shown = [];
+  const loads = new LatestLoad(service);
+  const get = (time) => loads.get('t2m', 'gfs', time, 1, { stopgaps, onEarly: (result, { note }) => shown.push(`${result} (${note})`) });
+  return { get, shown };
+}
+
+test('something coarser shows while the wanted field is on its way', async () => {
+  const service = answering();
+  const { get, shown } = layer(service, [COARSE, OTHER_MODEL]);
+  const wanted = get(1);
+  await after(5);
+  service.asked.get('gfs 4').answer('quick look');
+  await after(5);
+  assert.deepEqual(shown, ['quick look (coarse)']);
+  service.asked.get('gfs 1').answer('full field');
+  assert.equal(await wanted, 'full field');
+  await after(50);
+  assert.equal(service.asked.has('ecmwf 1'), false, 'the other model was never needed');
+});
+
+test('another model stands in when the wanted one takes too long, unless something better shows already', async () => {
+  const service = answering();
+  const { get, shown } = layer(service, [COARSE, OTHER_MODEL]);
+  const wanted = get(1);
+  await after(60);
+  service.asked.get('ecmwf 1').answer('stand-in');
+  await after(5);
+  service.asked.get('gfs 4').answer('quick look');
+  await after(5);
+  assert.deepEqual(shown, ['stand-in (other)', 'quick look (coarse)'], 'the same model is better, however coarse');
+  service.asked.get('gfs 1').answer('full field');
+  assert.equal(await wanted, 'full field');
+
+  const again = layer(service, [COARSE, OTHER_MODEL]);
+  again.get(2);
+  await after(60);
+  service.asked.get('gfs 4').answer('quick look');
+  await after(5);
+  service.asked.get('ecmwf 1').answer('stand-in');
+  await after(5);
+  assert.deepEqual(again.shown, ['quick look (coarse)']);
+});
+
+test('nothing else is asked for when the wanted field is already here', async () => {
+  const asked = [];
+  const service = { load: (fieldId, model, time, thin) => { asked.push(`${model} ${thin}`); return Promise.resolve('kept'); } };
+  const { get, shown } = layer(service, [COARSE]);
+  assert.equal(await get(1), 'kept');
+  await after(5);
+  assert.deepEqual(asked, ['gfs 1']);
+  assert.deepEqual(shown, []);
+});
+
+test('when the wanted field cannot be had, the others get their chance at once, and it still counts as a failure', async () => {
+  const service = answering();
+  const { get, shown } = layer(service, [{ ...OTHER_MODEL, afterMs: 60_000 }]);
+  const wanted = get(1);
+  service.asked.get('gfs 1').fail(new Error('NOAA is down'));
+  await after(5);
+  service.asked.get('ecmwf 1').answer('stand-in');
+  await assert.rejects(wanted, /NOAA is down/);
+  assert.deepEqual(shown, ['stand-in (other)']);
+});
+
+test('moving on drops the early versions of what came before', async () => {
+  const service = answering();
+  const { get, shown } = layer(service, [COARSE]);
+  const old = get(1);
+  await after(5);
+  const early = service.asked.get('gfs 4');
+  const latest = get(2);
+  assert.equal(early.signal.aborted, true);
+  assert.equal(await old, null);
+  await after(5);
+  service.asked.get('gfs 1').answer('hour 2');
+  assert.equal(await latest, 'hour 2');
+  assert.deepEqual(shown, []);
+});
+
+test('the other model is not even asked once something better shows', async () => {
+  const service = answering();
+  const { get, shown } = layer(service, [COARSE, OTHER_MODEL]);
+  const wanted = get(1);
+  await after(5);
+  service.asked.get('gfs 4').answer('quick look');
+  await after(60);
+  assert.equal(service.asked.has('ecmwf 1'), false, 'it would only take speed away from the wanted field');
+  assert.deepEqual(shown, ['quick look (coarse)']);
+  service.asked.get('gfs 1').answer('full field');
+  assert.equal(await wanted, 'full field');
+});

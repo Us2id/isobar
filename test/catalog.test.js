@@ -9,7 +9,7 @@ import { PRODUCTS } from '../js/sources.js';
 import { flightCategory } from '../js/points-layers.js';
 import { formatNumber, formatValue, SYSTEMS, unitLabel } from '../js/units.js';
 import { paintTile, samplerFor, tileLatitudes, tileLongitudes } from '../js/field-paint.js';
-import { adaptStyle, PLACE_LADDER, splitStyle, tunePlaceLabels } from '../js/basemap.js';
+import { baseStyle, PLACE_LADDER, splitStyle } from '../js/base-style.js';
 import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp, timesToTry } from '../js/gibs-day.js';
 import { geocoderResults, parseCoordinates } from '../js/search.js';
 import { describeOffset, timelineSteps } from '../js/timeline.js';
@@ -373,78 +373,48 @@ test('no satellite layer comes from Terra or Suomi NPP, which ended in 2026', ()
 });
 
 test('names and borders go above the weather, and the ground stays below', () => {
-  const style = {
-    version: 8,
-    sources: { openmaptiles: { type: 'vector' } },
-    layers: [
-      { id: 'background', type: 'background' },
-      { id: 'water', type: 'fill', 'source-layer': 'water' },
-      { id: 'road', type: 'line', 'source-layer': 'transportation' },
-      { id: 'border', type: 'line', 'source-layer': 'boundary' },
-      { id: 'city', type: 'symbol', 'source-layer': 'place' },
-    ],
-  };
-  const { ground, labels } = splitStyle(style);
-  assert.deepEqual(ground.layers.map((layer) => layer.id), ['background', 'water', 'road']);
-  assert.deepEqual(labels.layers.map((layer) => layer.id), ['border', 'city']);
-  assert.deepEqual(labels.sources, style.sources);
+  const { ground, labels } = splitStyle(baseStyle());
+  assert.ok(ground.layers.every(({ type }) => type !== 'symbol'));
+  assert.equal(ground.layers[0].id, 'background');
+  assert.ok(ground.layers.some(({ id }) => id === 'water'));
+  assert.ok(labels.layers.every((layer) => layer.type === 'symbol' || layer.id.includes('border')));
+  assert.deepEqual(labels.sources, ground.sources);
   assert.notEqual(labels.sources, ground.sources, 'each copy of the map owns its own style');
 });
 
 test('opens on the visitor\'s part of the world, with the radar that covers it', () => {
   const india = openingView('Asia/Kolkata', 330);
   assert.equal(india.radar, 'worldradar');
-  assert.deepEqual(india.center, [25, 82.5]);
-  assert.equal(openingView('Europe/Paris', 60).center[0], 48);
-  assert.equal(openingView('Australia/Sydney', 660).center[0], -28);
+  assert.deepEqual([india.lat, india.lng], [25, 82.5]);
+  assert.equal(openingView('Europe/Paris', 60).lat, 48);
+  assert.equal(openingView('Australia/Sydney', 660).lat, -28);
   assert.equal(openingView('America/Sao_Paulo', -180).radar, 'worldradar', 'Brazil is outside US radar');
-  assert.equal(openingView('America/Sao_Paulo', -180).center[0], -18);
-  assert.equal(openingView('America/Toronto', -300).center[0], 25);
-  assert.equal(openingView('Pacific/Auckland', 780).center[1], 170, 'stays on the map');
+  assert.equal(openingView('America/Sao_Paulo', -180).lat, -18);
+  assert.equal(openingView('America/Toronto', -300).lat, 25);
+  assert.equal(openingView('Pacific/Auckland', 780).lng, 170, 'stays on the map');
   const newYork = openingView('America/New_York', -300);
   assert.equal(newYork.radar, 'radar');
   assert.ok(newYork.bounds);
+  assert.ok(newYork.lat > 30 && newYork.lat < 45 && newYork.lng < -90, 'and the globe has a point to turn to');
   assert.ok(openingView('America/Indiana/Knox', -360).bounds);
   assert.equal(openingView(undefined, 0).radar, 'worldradar', 'an unknown zone still opens somewhere sensible');
 });
 
-const PLACE_STYLE = {
-  version: 8,
-  sources: { openmaptiles: { type: 'vector' } },
-  layers: [
-    { id: 'water', type: 'fill', 'source-layer': 'water' },
-    { id: 'water_name', type: 'symbol', 'source-layer': 'water_name', layout: { 'text-field': ['get', 'name'] } },
-    { id: 'place_other', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 10 } },
-    { id: 'place_town', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 10 } },
-    { id: 'place_city', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 10 }, paint: { 'text-color': 'red' } },
-    { id: 'place_city_large', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 14 } },
-    { id: 'place_state', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 10 } },
-    { id: 'place_country_minor', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 11 } },
-    { id: 'place_country_major', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 12 } },
-    { id: 'place_continent', type: 'symbol', 'source-layer': 'place', layout: { 'text-size': 12 } },
-    { id: 'boundary', type: 'line', 'source-layer': 'boundary' },
-  ],
-};
+const styleLayers = () => baseStyle().layers;
 
 test('place names follow the ladder: countries first, then states, then cities, then towns', () => {
-  const { layers } = tunePlaceLabels(PLACE_STYLE);
+  const layers = styleLayers();
   const ids = layers.map((layer) => layer.id);
-  assert.deepEqual(ids.slice(0, 2), ['water', 'water_name'], 'layers before the names stay put');
-  assert.equal(ids.at(-1), 'boundary', 'layers after them too');
-  assert.ok(!ids.some((id) => id.startsWith('place_')), 'the originals are replaced');
   const by = Object.fromEntries(layers.map((layer) => [layer.id, layer]));
   assert.equal(by['place-country-major'].minzoom, 0);
   assert.ok(by['place-state-major'].minzoom >= 4, 'no state names while a continent is in view');
   assert.ok(by['place-city-1'].minzoom >= 3);
   assert.ok(by['place-town'].minzoom >= 7);
-  assert.ok(by['place-village'] === undefined, 'a tier whose original is missing is skipped');
   assert.ok(ids.indexOf('place-city-1') < ids.indexOf('place-state-major'), 'states beat cities when names collide');
   assert.ok(ids.indexOf('place-state-major') < ids.indexOf('place-country-major'), 'countries beat states');
-  assert.deepEqual(by['place-city-3'].filter, ['all', ['match', ['geometry-type'], ['MultiPoint', 'Point'], true, false], ['match', ['get', 'class'], ['city'], true, false], ['>=', ['get', 'rank'], 3], ['<=', ['get', 'rank'], 3]]);
+  assert.deepEqual(by['place-city-3'].filter, ['all', ['match', ['get', 'class'], ['city'], true, false], ['>=', ['get', 'rank'], 3], ['<=', ['get', 'rank'], 3]]);
   assert.deepEqual(by['place-city-capital'].filter.at(-1), ['==', ['get', 'capital'], 2], 'national capitals show early whatever their size');
-  assert.equal(by['place-city-3'].layout['text-size'], 10, 'borrows the look of the original');
-  assert.equal(by['place-city-3'].paint['text-color'], 'red');
-  assert.equal(by['place-city-1'].layout['text-size'], 14);
+  assert.equal(by['place-city-1'].layout['text-size'], 14, 'the largest cities stand out');
   assert.equal(by['place-country-major'].layout['text-padding'], 14, 'big names keep room around them');
 });
 
@@ -457,10 +427,26 @@ test('each kind of place appears no earlier than the kind above it', () => {
   assert.ok(first('village') <= first('other'));
 });
 
-test('the adapted style keeps the ladder and the label colors', () => {
-  const style = adaptStyle(structuredClone(PLACE_STYLE));
-  const city = style.layers.find((layer) => layer.id === 'place-city-1');
-  assert.equal(city.paint['text-halo-width'], 1.4);
-  assert.equal(style.layers.find((layer) => layer.id === 'water').paint['fill-color'], '#101d31');
-  assert.ok(style.layers.some((layer) => layer.id === 'place-continent'));
+test('the big places come from the site itself, so they show whatever happens to the map servers', () => {
+  for (const { id, source } of styleLayers().filter(({ id: name }) => /^place-(continent|country|state|city-[1-5]|city-capital)/.test(name))) assert.equal(source, 'names', id);
+});
+
+test('the base map waits for no other server', () => {
+  const style = baseStyle();
+  // One missing font or icon holds back whole tiles, coastlines included.
+  assert.equal(style.glyphs, undefined);
+  assert.equal(style.sprite, undefined);
+  assert.ok(!/https?:/.test(JSON.stringify(style)));
+  assert.ok(!JSON.stringify(style).includes('icon-image'));
+});
+
+test('draws the same things from either kind of tile', () => {
+  const layers = styleLayers();
+  for (const [ours, theirs] of [['water', 'water-detail'], ['country-border', 'country-border-detail'], ['road', 'road-detail'], ['place-town', 'place-town-detail']]) {
+    const [one, two] = [ours, theirs].map((id) => layers.find((layer) => layer.id === id));
+    assert.deepEqual(one.paint, two.paint, ours);
+    assert.notEqual(one['source-layer'], two['source-layer']);
+  }
+  const ids = layers.map(({ id }) => id);
+  assert.equal(new Set(ids).size, ids.length, 'no two layers share a name');
 });

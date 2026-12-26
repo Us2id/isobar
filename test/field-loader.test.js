@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { combine, FieldLoader } from '../js/field-loader.js';
-import { PRODUCTS } from '../js/sources.js';
+import { productFor, PRODUCTS } from '../js/sources.js';
 import { simplePacked } from './helpers/grib-encode.js';
 
 const HOUR = 3_600_000;
@@ -30,8 +30,9 @@ function fakeServer(files, { fail = () => null } = {}) {
       return { line: `1:${start}:d=2026122518:${index}:`, start, bytes };
     });
     if (!range) return new Response(parts.map((part) => part.line).join('\n'));
-    const start = Number(range.match(/bytes=(\d+)/)[1]);
-    return new Response(parts.find((part) => part.start === start).bytes, { status: 206 });
+    const [, start, end] = range.match(/bytes=(\d+)-(\d*)/);
+    const whole = new Uint8Array(await new Blob(parts.map((part) => part.bytes)).arrayBuffer());
+    return new Response(whole.slice(Number(start), end ? Number(end) + 1 : undefined), { status: 206 });
   };
   return { fetchImpl, requests, downloads: () => requests.filter((request) => request.includes('bytes=')).length };
 }
@@ -93,7 +94,7 @@ test('turns sunshine that builds up over 6 hours into the last hour', async () =
 });
 
 test('downloads a field once, however many layers use it', async () => {
-  const server = fakeServer({ [gfs(9)]: [['TMP:2 m above ground:9 hour fcst', flat(21)], ['RH:2 m above ground:9 hour fcst', flat(50)]] });
+  const server = fakeServer({ [gfs(9)]: [['TMP:2 m above ground:9 hour fcst', flat(21)], ['UGRD:surface:9 hour fcst', flat(1)], ['RH:2 m above ground:9 hour fcst', flat(50)]] });
   const loader = new FieldLoader({ fetchImpl: server.fetchImpl });
   const one = loader.load({ product: 'gfs', fields: [TEMP] }, NOW, { now: NOW });
   const two = loader.load({ product: 'gfs', fields: [TEMP, { v: 'RH', l: '2 m above ground' }] }, NOW, { now: NOW });
@@ -103,22 +104,43 @@ test('downloads a field once, however many layers use it', async () => {
   assert.equal(server.requests.length, 3);
 });
 
-test('uses the smaller file for a thinned grid, unless the full one is already here', async () => {
+test('reads thinned grids from the smaller files, for the nearest hour that has them', async () => {
   const wind = { v: 'UGRD', l: '10 m above ground' };
-  const files = {
-    [gfs(9)]: [['UGRD:10 m above ground:9 hour fcst', [1, 2, 3, 4, 5, 6, 7, 8]]],
-    [PRODUCTS.gfs.thinUrl(RUN, 9, 2)]: [['UGRD:10 m above ground:9 hour fcst', flat(7)]],
-  };
-  const server = fakeServer(files);
-  assert.equal((await load(server, [wind], { thin: 2 })).grids[0].values[0], 7);
+  const small = (thin, hour) => productFor('gfs', thin).fileUrl(RUN, hour);
+  const server = fakeServer({
+    [small(2, 9)]: [['UGRD:10 m above ground:9 hour fcst', flat(7)]],
+    [small(4, 12)]: [['UGRD:10 m above ground:12 hour fcst', flat(8)]],
+  });
+  assert.deepEqual(values(await load(server, [wind], { thin: 2 })), [7]);
   assert.ok(server.requests.every((request) => request.includes('0p50')));
+  // Hour 11 has no small file, and 12 is the nearest that does. The answer says which hour it's for.
+  const coarse = await load(server, [wind], { thin: 4, time: RUN + 11 * HOUR });
+  assert.deepEqual(values(coarse), [8]);
+  assert.equal(coarse.candidate.hour, 12);
+  assert.equal(coarse.grids[0].nx, GRID.nx, 'the small file is thin already');
+});
 
-  const loader = new FieldLoader({ fetchImpl: server.fetchImpl });
-  await loader.load({ product: 'gfs', fields: [wind] }, NOW, { now: NOW });
-  const before = server.requests.length;
-  const { grids: [thin] } = await loader.load({ product: 'gfs', fields: [wind] }, NOW, { now: NOW, thin: 2 });
-  assert.equal(server.requests.length, before, 'nothing more to download');
+test('thins a grid itself where there are no smaller files', async () => {
+  const url = PRODUCTS.aifs.fileUrl(Date.UTC(2026, 11, 25, 18), 12);
+  const field = simplePacked(GRID, [1, 2, 3, 4, 5, 6, 7, 8], { bits: 12 });
+  const fetchImpl = async (address, { headers } = {}) => {
+    assert.ok(address.startsWith(url.replace('.grib2', '')));
+    return headers ? new Response(field, { status: 206 }) : new Response(`{"param":"2t","_offset":0,"_length":${field.length}}`);
+  };
+  const { grids: [thin] } = await new FieldLoader({ fetchImpl }).load({ product: 'aifs', fields: [{ p: '2t' }] }, NOW, { now: NOW, thin: 2 });
   assert.deepEqual([thin.nx, [...thin.values]], [2, [1, 3]]);
+});
+
+test('fetches small fields that sit side by side in one request', async () => {
+  const wind = [{ v: 'UGRD', l: '10 m above ground' }, { v: 'VGRD', l: '10 m above ground' }];
+  const files = { [gfs(9)]: [['TMP:surface:9 hour fcst', flat(1)], ['UGRD:10 m above ground:9 hour fcst', flat(3)], ['VGRD:10 m above ground:9 hour fcst', flat(4)], ['RH:surface:9 hour fcst', flat(5)]] };
+  const server = fakeServer(files);
+  assert.deepEqual(values(await load(server, wind)), [3, 4]);
+  assert.equal(server.downloads(), 1);
+  // Not when something else lies between them, nor the last field, whose length the index doesn't tell.
+  const apart = fakeServer(files);
+  assert.deepEqual(values(await load(apart, [wind[0], { v: 'RH', l: 'surface' }])), [3, 5]);
+  assert.equal(apart.downloads(), 2);
 });
 
 test('tries a request again, and then the backup copy, when a service is down', async () => {
@@ -193,7 +215,7 @@ test('gives up when a download gets no further, without starting over on an olde
 
 test('a download waiting for its turn does not count as stalled', async () => {
   const names = Array.from({ length: 12 }, (_, i) => `V${i}`);
-  const files = fakeServer({ [gfs(9)]: names.map((name) => [`${name}:surface:9 hour fcst`, flat(1)]) });
+  const files = fakeServer({ [gfs(9)]: names.flatMap((name) => [[`${name}:surface:9 hour fcst`, flat(1)], [`${name}:between:9 hour fcst`, flat(0)]]) });
   let open = 0;
   let most = 0;
   const fetchImpl = async (url, options) => {

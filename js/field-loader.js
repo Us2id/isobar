@@ -4,7 +4,7 @@ import { dataTemplate, decodeGrib2 } from './grib2.js';
 import { northUp, sinceBefore, thinGrid } from './grid-math.js';
 import { loadJpeg2000 } from './jpeg2000.js';
 import { SharedJob, Turns } from './jobs.js';
-import { ENDS_SOONER, fieldHour, onHost, previousHour, PRODUCTS, runsFor, windowStart } from './sources.js';
+import { ENDS_SOONER, fieldHour, hasSmallFiles, onHost, previousHour, productFor, runsFor, windowStart } from './sources.js';
 
 const STALL_MS = 20_000;
 const RETRY_WAIT_MS = 400;
@@ -13,6 +13,9 @@ const MAX_GRIDS = 8; // about 4 MB each
 // Browsers open about 6 connections to one host. Anything more only waits in line, and would look
 // stalled while it does.
 const AT_ONCE = 5;
+// Fields that sit side by side in a file come in one request when they're no larger than this together.
+// Opening a second connection to NOAA takes half a second from far away, as long as such a download.
+const TOGETHER_BYTES = 400_000;
 
 // The service itself isn't working, as opposed to a file that isn't there.
 class HostProblem extends Error {}
@@ -27,13 +30,15 @@ export class FieldLoader {
     Object.assign(this, { fetchImpl, retryWaitMs, stallMs });
     this.indexes = new Map();
     this.grids = new Map();
+    this.stretches = new Map();
     this.turns = new Map();
   }
 
   // The grids a source needs at a time, from the newest run that has them all. `thin` keeps every
   // 2nd or 4th point.
-  async load(source, wantedTime, { thin = 1, signal, now = Date.now() } = {}) {
-    const product = PRODUCTS[source.product];
+  async load(source, wantedTime, { thin: wantedThin = 1, signal, now = Date.now() } = {}) {
+    const product = productFor(source.product, wantedThin);
+    const thin = hasSmallFiles(source.product, wantedThin) ? 1 : wantedThin;
     const runs = runsFor(product, source.fields, wantedTime, now);
     if (runs.length === 0) throw new Error(ENDS_SOONER);
     const hosts = product.hosts ?? [null];
@@ -59,19 +64,14 @@ export class FieldLoader {
   async fromRun(product, host, fields, candidate, thin, signal) {
     const plans = await Promise.all(fields.map((field) => this.plan(product, host, candidate, field, thin)));
     signal?.throwIfAborted();
+    joinNeighbors(plans.map(({ now }) => now));
     return Promise.all(plans.map((plan) => this.carryOut(plan, signal)));
   }
 
   async plan(product, host, candidate, field, thin) {
     const { run } = candidate;
     const hour = fieldHour(product, candidate.hour, field);
-    const full = onHost(product, product.fileUrl(run, hour), host);
-    const small = thin > 1 ? product.thinUrl?.(run, hour, thin) : null;
-    if (small && !(await this.hasGrid(product, full, field))) {
-      const now = await this.locate(product, small, field).catch(() => null);
-      if (now) return { now, thin: 1 };
-    }
-    const now = await this.locate(product, full, field);
+    const now = await this.locate(product, onHost(product, product.fileUrl(run, hour), host), field);
     if (!field.recent) return { now, thin };
     const start = windowStart(now.entry.time, hour);
     const beforeHour = previousHour(product, hour);
@@ -89,13 +89,6 @@ export class FieldLoader {
     const entry = product.findField(await this.index(product, url), field);
     if (!entry) throw new Error(`${JSON.stringify(field)} is not in the index`);
     return { url, entry };
-  }
-
-  // Whether the full-size grid is already here or on its way, which beats downloading a smaller one.
-  async hasGrid(product, url, field) {
-    const index = this.indexes.get(product.indexUrl(url));
-    const entry = index && product.findField(await index.catch(() => []), field);
-    return Boolean(entry) && this.grids.has(gridKey({ url, entry }));
   }
 
   index(product, url) {
@@ -127,10 +120,27 @@ export class FieldLoader {
     return job.join(signal);
   }
 
-  async download({ url, entry }, signal) {
-    const bytes = await this.read(url, { entry, signal });
+  async download({ url, entry, stretch }, signal) {
+    const bytes = stretch
+      ? (await this.stretch(url, stretch, signal)).subarray(entry.start - stretch.start, entry.end + 1 - stretch.start)
+      : await this.read(url, { entry, signal });
     const jpeg2000 = dataTemplate(bytes) === 40 ? await loadJpeg2000() : undefined;
     return northUp(decodeGrib2(bytes, { jpeg2000 }));
+  }
+
+  // A part of a file holding several fields, which the first of them to be downloaded asks for.
+  stretch(url, entry, signal) {
+    const key = `${url}#${entry.start}-${entry.end}`;
+    let job = this.stretches.get(key);
+    if (!job || job.isCancelled) {
+      job = new SharedJob((stop) => this.read(url, { entry, signal: stop }));
+      this.stretches.set(key, job);
+      const forget = () => {
+        if (this.stretches.get(key) === job) this.stretches.delete(key);
+      };
+      job.promise.then(forget, forget);
+    }
+    return job.join(signal);
   }
 
   // A whole index, or one entry's part of a file. Requests to these services fail now and then, and a
@@ -215,6 +225,26 @@ export class FieldLoader {
 }
 
 const gridKey = ({ url, entry }) => `${url}#${entry.start}`;
+
+// Marks small fields that follow each other in the same file, like the two parts of the wind.
+function joinNeighbors(places) {
+  const rows = [...new Map(places.map((place) => [gridKey(place), place])).values()].sort((a, b) => a.entry.start - b.entry.start);
+  let group = [];
+  const finish = () => {
+    if (group.length > 1) {
+      const stretch = { start: group[0].entry.start, end: group.at(-1).entry.end };
+      for (const place of group) place.stretch = stretch;
+    }
+    group = [];
+  };
+  for (const place of rows) {
+    const last = group.at(-1);
+    const follows = last && last.url === place.url && last.entry.end + 1 === place.entry.start;
+    if (!follows || place.entry.end === null || place.entry.end + 1 - group[0].entry.start > TOGETHER_BYTES) finish();
+    if (place.entry.end !== null) group.push(place);
+  }
+  finish();
+}
 
 function joined(pieces, size) {
   const bytes = new Uint8Array(size);

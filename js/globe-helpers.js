@@ -1,5 +1,5 @@
 // The parts of the globe that are plain arithmetic and text. No browser APIs, so the tests can run them.
-import { onTop } from './basemap.js';
+import { onTop } from './base-style.js';
 import { PANE_ORDER } from './config.js';
 
 const WORLD_TILE = 512;
@@ -24,7 +24,8 @@ export function diskRadius(globeZoom, latitude, height) {
   return (distance * radius) / Math.sqrt(distance * distance + 2 * distance * radius);
 }
 
-// The zoom at which the whole disk fits in the window, leaving room around it.
+// The zoom at which the whole disk fits in the window, leaving room around it. The page draws a stand-in of
+// the same size until then, so change #globe in style.css too.
 export function fitGlobeZoom(width, height, latitude = 0, share = 0.86) {
   const disk = (Math.min(width, height) * share) / 2;
   const distance = CAMERA_HEIGHTS * height;

@@ -1,5 +1,5 @@
 import { AlertsLayer } from './alerts-layer.js';
-import { addBasemap, canDrawBasemap } from './basemap.js';
+import { canDrawBasemap, startBasemap } from './basemap.js';
 import { FIELDS, FLOW_LEVELS } from './catalog/fields.js';
 import { IMAGERY } from './catalog/imagery.js';
 import {
@@ -7,7 +7,8 @@ import {
 } from './config.js';
 import { el } from './dom.js';
 import { FieldLayer } from './field-layer.js';
-import { FlowLayer } from './flow-layer.js';
+import { FlatMap } from './flat-map.js';
+import { FlowLayer, windThin } from './flow-layer.js';
 import { wrapLongitude } from './geo.js';
 import { GlobeMap } from './globe.js';
 import { fitGlobeZoom } from './globe-helpers.js';
@@ -16,8 +17,9 @@ import {
   GlobeGibsLayer, GlobeIsobarLayer, GlobeRainViewerLayer, GlobeWmsLayer,
 } from './globe-layers.js';
 import { GridService } from './grid-service.js';
-import { ArcgisLayer, GibsLayer, RainViewerLayer } from './image-layers.js';
+import { ArcgisLayer, GibsLayer, prepareWorldRadar, RainViewerLayer } from './image-layers.js';
 import { IsobarLayer } from './isobars.js';
+import { loadLeaflet, loadMapLibre } from './libraries.js';
 import { Panel } from './panel.js';
 import { AirportLayer, CycloneLayer, EventLayer } from './points-layers.js';
 import { PlaceSearch } from './search.js';
@@ -29,49 +31,50 @@ import { defaultSystem, describeWind, formatValue, fullSpeed, SYSTEMS } from './
 import { WmsLayer } from './wms-layer.js';
 
 const STATUS_TICK_MS = 30_000;
+const RETRY_MAP_MS = 1500;
+const SLOW_MAP_MS = 8_000;
 const DEFAULT_FILL_OPACITY = 0.72;
 const byId = (id) => document.getElementById(id);
 
-// ---- Map ----
-const map = L.map('map', { zoomControl: false, minZoom: 2, maxZoom: 11, worldCopyJump: true });
 const opening = openingView(Intl.DateTimeFormat().resolvedOptions().timeZone, -new Date().getTimezoneOffset());
-if (opening.bounds) map.fitBounds(opening.bounds, { animate: false });
-else map.setView(opening.center, opening.zoom, { animate: false });
-map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-L.control.zoom({ position: 'bottomright' }).addTo(map);
-PANE_ORDER.forEach((name, index) => {
-  const pane = map.createPane(name);
-  pane.style.zIndex = 300 + index * 5;
-  pane.style.pointerEvents = name === 'clickable' ? 'auto' : 'none';
-});
 
 // Keeps the time bar and legend clear of the map credits, which grow with the layers that are on.
-// Whichever kind of map is showing owns the credits, and the hidden one measures zero. Both can change
-// at once, so every entry counts.
+// The credits of a map that has just been closed measure zero.
 const showSize = (name) => (entries) => {
   for (const { target } of entries) {
     if (target.offsetHeight > 0) document.documentElement.style.setProperty(name, `${target.offsetHeight}px`);
   }
 };
 const creditWatcher = new ResizeObserver(showSize('--credit-height'));
-creditWatcher.observe(map.attributionControl.getContainer());
 // On a phone the panel is a bar across the top, and the map button sits under it.
 new ResizeObserver(showSize('--rail-height')).observe(byId('rail'));
 
 const notice = byId('notice');
-const baseMapMessages = {
-  onUnavailable: () => {
-    notice.textContent = "The base map didn't fully load. Weather layers still work.";
-    notice.hidden = false;
-  },
-  onSlow: () => {
-    notice.textContent = 'The base map is slow to load. Weather layers still work.';
-    notice.hidden = false;
-  },
-  onLoaded: () => { notice.hidden = true; },
+const say = (text) => {
+  notice.textContent = text;
+  notice.hidden = false;
 };
-let flatBasemap = null;
-const startFlatBasemap = () => { flatBasemap = addBasemap(map, { labelsPane: 'labels', ...baseMapMessages }); };
+// A map that takes long gets a message, because an empty Earth looks broken.
+let slowMapTimer = null;
+const expectMap = () => {
+  clearTimeout(slowMapTimer);
+  slowMapTimer = setTimeout(() => say('The map is slow to load. It will appear when it can.'), SLOW_MAP_MS);
+};
+const stopExpecting = () => clearTimeout(slowMapTimer);
+const baseMapMessages = {
+  onUnsupported: () => {
+    stopExpecting();
+    say("This browser can't draw the map itself, because its 3D graphics (WebGL) aren't available. Weather layers still work.");
+  },
+  onUnavailable: () => {
+    stopExpecting();
+    say("The map's finer detail isn't loading. Weather layers still work.");
+  },
+  onLoaded: () => {
+    stopExpecting();
+    notice.hidden = true;
+  },
+};
 
 // ---- Preferences ----
 const savedUnits = load('units');
@@ -100,6 +103,17 @@ const timeline = new Timeline(byId('timeline'), {
 const getTime = () => timeline.time();
 const getModel = () => model;
 
+// ---- The map showing now ----
+// The globe or the flat map. There's none until its library has arrived, and the rest of the page doesn't
+// wait for it: layers switched on by then start with the map, and other things meant for it are kept here.
+let view = null;
+let controllers = null; // its layers
+const waitingForMap = [];
+const onceMapped = (task) => {
+  if (view) task();
+  else waitingForMap.push(task);
+};
+
 // ---- Overlays ----
 let panel = null;
 const statusFor = (id) => (status) => panel?.setStatus(id, status);
@@ -112,7 +126,7 @@ const showStorms = (storms) => {
     class: 'text-button',
     text: storm.name,
     onClick: () => {
-      view.goTo(storm.lat, storm.lng, 5);
+      view?.goTo(storm.lat, storm.lng, 5);
       panel.closeOnPhone();
     },
   })));
@@ -124,7 +138,7 @@ const windExtras = () => {
     onChange: (event) => {
       windLevel = event.target.value;
       save('windLevel', windLevel);
-      controllers.wind.update({ fieldId: windLevel });
+      controllers?.wind.update({ fieldId: windLevel });
     },
   }, ...FLOW_LEVELS.map(({ id, name }) => el('option', { value: id, text: name })));
   level.value = windLevel;
@@ -139,7 +153,7 @@ const windExtras = () => {
       onChange: (event) => {
         windStyle[key] = toStyle(Number(event.target.value));
         save('windStyle', windSettings(windStyle));
-        controllers.wind.setStyle({ [key]: windStyle[key] });
+        controllers?.wind.setStyle({ [key]: windStyle[key] });
       },
     });
     return el('label', { class: 'mini-control' }, el('span', { text: label }), input);
@@ -157,7 +171,7 @@ const radarLoopButton = el('button', {
   type: 'button',
   class: 'text-button',
   text: 'Play the last 2 hours',
-  onClick: () => (controllers.worldradar.isPlaying ? controllers.worldradar.stopLoopPlayback() : controllers.worldradar.playLoop()),
+  onClick: () => onceMapped(() => (controllers.worldradar.isPlaying ? controllers.worldradar.stopLoopPlayback() : controllers.worldradar.playLoop())),
 });
 
 // The same layers draw on the flat map or the globe. These are the classes for each.
@@ -225,20 +239,17 @@ const overlayDefinitions = [
   { id: 'events', name: 'Natural events', hint: LEGENDS.events.note },
 ];
 
-// The kind of map showing now, and its layers.
-let viewMode = 'flat';
-let layerKinds = FLAT_LAYERS;
-let layerTarget = map;
-let controllers = makeControllers(layerTarget, layerKinds);
-
 // ---- Color the map: one at a time ----
 const fieldCredit = `Forecasts: ${link('https://www.nco.ncep.noaa.gov/', 'NOAA')}, ${link('https://www.ecmwf.int/en/forecasts/datasets/open-data', 'ECMWF')}`;
 const fills = [...FIELDS, ...IMAGERY];
 const fillById = new Map(fills.map((entry) => [entry.id, entry]));
 const hasValues = (entry) => Boolean(entry?.ramp);
+// Forecast fields follow the time bar. The rest are finished images, each of a kind.
+const isForecast = (entry) => Boolean(entry) && !entry.kind;
+let layerKinds = null;
 
 function wmsFill(config, entry) {
-  const layer = new layerKinds.WmsLayer(layerTarget, { ...config, pane: 'fill', opacity: fillOpacity }, statusFor(entry.id));
+  const layer = new layerKinds.WmsLayer(view.target, { ...config, pane: 'fill', opacity: fillOpacity }, statusFor(entry.id));
   layer.setOpacity = (opacity) => {
     layer.options.opacity = opacity;
     for (const part of layer.parts) part.frame?.setOpacity(opacity);
@@ -250,11 +261,22 @@ function wmsFill(config, entry) {
 
 function makeFillController(entry) {
   const shared = { onStatus: statusFor(entry.id), pane: 'fill', opacity: fillOpacity };
-  if (entry.kind === 'gibs') return new layerKinds.GibsLayer(layerTarget, entry, { ...shared, attribution: link('https://earthdata.nasa.gov/gibs', 'NASA GIBS') });
-  if (entry.kind === 'arcgis') return new layerKinds.ArcgisLayer(layerTarget, entry, { ...shared, attribution: link('https://www.weather.gov/', 'NOAA/NWS') });
+  if (entry.kind === 'gibs') return new layerKinds.GibsLayer(view.target, entry, { ...shared, attribution: link('https://earthdata.nasa.gov/gibs', 'NASA GIBS') });
+  if (entry.kind === 'arcgis') return new layerKinds.ArcgisLayer(view.target, entry, { ...shared, attribution: link('https://www.weather.gov/', 'NOAA/NWS') });
   if (entry.kind === 'wms') return wmsFill(wmsImageConfig(entry), entry);
   if (entry.kind === 'radarProduct') return wmsFill(radarProductConfig(entry), entry);
-  return new layerKinds.FieldLayer(layerTarget, service, entry, { ...shared, getModel, getTime, attribution: fieldCredit });
+  return new layerKinds.FieldLayer(view.target, service, entry, { ...shared, getModel, getTime, attribution: fieldCredit });
+}
+
+function startFill() {
+  const entry = fillId ? fillById.get(fillId) : null;
+  if (!entry) return;
+  if (!view) {
+    panel.setStatus(entry.id, { state: 'loading' });
+    return;
+  }
+  fill = makeFillController(entry);
+  fill.start();
 }
 
 function setFill(id) {
@@ -267,8 +289,7 @@ function setFill(id) {
   save('fill', fillId);
   panel.setActiveFill(entry ?? null, { opacity: fillOpacity });
   if (entry) {
-    fill = makeFillController(entry);
-    fill.start();
+    startFill();
     panel.closeOnPhone();
   }
   refreshTimelineVisibility();
@@ -280,10 +301,11 @@ function setOverlay(id, on) {
   panel.setOverlayOn(id, on);
   if (on) {
     enabled.add(id);
-    controllers[id].start();
+    if (controllers) controllers[id].start();
+    else panel.setStatus(id, { state: 'loading' });
   } else {
     enabled.delete(id);
-    controllers[id].stop();
+    controllers?.[id].stop();
     panel.setStatus(id, undefined);
   }
   save('layers', [...enabled]);
@@ -293,14 +315,14 @@ function setOverlay(id, on) {
 
 function refreshTimelineVisibility() {
   const timedOverlay = overlayDefinitions.some((item) => item.timed && enabled.has(item.id));
-  timeline.setVisible(timedOverlay || fill instanceof FieldLayer);
+  timeline.setVisible(timedOverlay || isForecast(fillById.get(fillId)));
 }
 
 // The layers on the map that follow the forecast time.
-const timedLayers = () => [
+const timedLayers = () => (controllers ? [
   ...overlayDefinitions.filter(({ timed, id }) => timed && enabled.has(id)).map(({ id }) => controllers[id]),
   ...(fill instanceof FieldLayer ? [fill] : []),
-];
+] : []);
 
 function updateTimedLayers() {
   for (const layer of timedLayers()) layer.update();
@@ -351,7 +373,7 @@ let followSpot = false;
 const hint = byId('hint');
 
 const keepSpotInView = () => {
-  if (!spot || !followSpot) return;
+  if (!view || !spot || !followSpot) return;
   const stripHeight = byId('strip').offsetHeight;
   const railHeight = matchMedia('(max-width: 640px)').matches ? byId('rail').offsetHeight : 0;
   view.keepSpotInView(spot.lat, spot.lng, { top: railHeight, bottom: stripHeight });
@@ -372,9 +394,9 @@ const strip = new ForecastStrip(byId('strip'), {
   getMapValue: mapValueAt,
   onOpened: keepSpotInView,
   onClosed: () => {
-    view.clearSpot();
+    view?.clearSpot();
     spot = null;
-    view.focus();
+    view?.focus();
   },
   isSaved: (place) => search.isSaved(place),
   onToggleSaved: (place) => search.toggleSaved(place),
@@ -383,7 +405,7 @@ const strip = new ForecastStrip(byId('strip'), {
 function openForecast(where, name) {
   const point = { lat: where.lat, lng: wrapLongitude(where.lng), name };
   spot = { lat: where.lat, lng: where.lng };
-  view.setSpot(spot.lat, spot.lng);
+  view?.setSpot(spot.lat, spot.lng);
   followSpot = true;
   hint.hidden = true;
   save('hintDismissed', true);
@@ -395,45 +417,6 @@ const onMapClick = (where) => {
   panel.closeOnPhone();
 };
 
-// What the rest of the page asks of the flat map. The globe answers the same questions.
-let flatSpot = null;
-const flatView = {
-  position() {
-    const { lat, lng } = map.getCenter();
-    return { lat, lng, zoom: map.getZoom() };
-  },
-  goTo(lat, lng, minZoom) {
-    map.setView([lat, lng], Math.max(map.getZoom(), minZoom));
-  },
-  setSpot(lat, lng) {
-    if (flatSpot) {
-      flatSpot.setLatLng([lat, lng]);
-      return;
-    }
-    flatSpot = L.marker([lat, lng], {
-      icon: L.divIcon({ className: 'spot-marker', iconSize: [24, 24] }),
-      interactive: false,
-      keyboard: false,
-    }).addTo(map);
-  },
-  clearSpot() {
-    if (flatSpot) map.removeLayer(flatSpot);
-    flatSpot = null;
-  },
-  keepSpotInView(lat, lng, { top, bottom }) {
-    map.panInside([lat, lng], { paddingTopLeft: [20, top + 20], paddingBottomRight: [20, bottom + 60] });
-  },
-  closePopup: () => map.closePopup(),
-  focus: () => map.getContainer().focus({ preventScroll: true }),
-};
-let view = flatView;
-
-map.on('dragstart', () => { followSpot = false; });
-map.on('click', (event) => onMapClick(event.latlng));
-// Keyboard users can pan with the arrow keys and press Enter for the spot at the map's center.
-map.on('keypress', ({ originalEvent }) => {
-  if (originalEvent.key === 'Enter' && document.activeElement === map.getContainer()) openForecast(map.getCenter());
-});
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && strip.isOpen && !byId('about').open) strip.close();
 });
@@ -444,15 +427,14 @@ search = new PlaceSearch({
   input: byId('place-input'),
   list: byId('place-results'),
   onPick: (place) => {
-    view.goTo(place.lat, place.lng, 7);
+    onceMapped(() => view.goTo(place.lat, place.lng, 7));
     panel.closeOnPhone();
     openForecast({ lat: place.lat, lng: place.lng }, place.name);
   },
 });
 
 const showNotice = (text) => {
-  notice.textContent = text;
-  notice.hidden = false;
+  say(text);
   setTimeout(() => { notice.hidden = true; }, 6000);
 };
 
@@ -464,7 +446,7 @@ byId('locate').addEventListener('click', () => {
   }
   navigator.geolocation.getCurrentPosition(
     ({ coords }) => {
-      view.goTo(coords.latitude, coords.longitude, 8);
+      onceMapped(() => view.goTo(coords.latitude, coords.longitude, 8));
       openForecast({ lat: coords.latitude, lng: coords.longitude });
     },
     () => showNotice("Couldn't get your location. Search for a place instead."),
@@ -485,9 +467,9 @@ function refreshReadout() {
   const lines = [];
   const value = mapValueAt(pointer.lat, pointer.lng);
   if (value) lines.push(value);
-  const wind = controllers.wind.at(pointer.lat, pointer.lng);
+  const wind = controllers?.wind.at(pointer.lat, pointer.lng);
   if (wind) lines.push(describeWind(wind.speed, wind.fromDegrees, system));
-  const current = controllers.currents.at(pointer.lat, pointer.lng);
+  const current = controllers?.currents.at(pointer.lat, pointer.lng);
   if (current && current.speed > 0) lines.push(`Current ${current.speed.toFixed(2)} m/s`);
   readout.hidden = lines.length === 0;
   readout.replaceChildren(...lines.map((line) => el('span', { text: line })));
@@ -509,9 +491,6 @@ const onPointerMoved = (where) => {
     refreshReadout();
   });
 };
-map.on('mousemove', ({ latlng }) => onPointerMoved(latlng));
-map.on('mouseout', () => onPointerMoved(null));
-
 // ---- Units ----
 const unitButtons = [...document.querySelectorAll('[data-units]')];
 const applyUnits = () => {
@@ -538,65 +517,41 @@ byId('about-close').addEventListener('click', () => byId('about').close());
 byId('layer-count').textContent = String(fills.length + overlayDefinitions.length);
 
 // ---- Flat map or globe ----
-const flatContainer = byId('map');
-const globeContainer = byId('globe');
 const viewToggle = byId('view-toggle');
-let globe = null;
-
-const openGlobe = (lat, lng) => {
-  // On a phone the panel sits across the top and folds away, so the Earth stays centered.
-  const onPhone = matchMedia('(max-width: 640px)').matches;
-  const left = onPhone ? 0 : byId('rail').getBoundingClientRect().right;
-  return GlobeMap.create(globeContainer, {
-    lat,
-    lng,
-    zoom: fitGlobeZoom(innerWidth - left, innerHeight, lat),
-    clearOf: { left },
-  }, globeCallbacks);
-};
-
-const globeCallbacks = {
+const mapCallbacks = {
   onClick: onMapClick,
   onPointer: onPointerMoved,
   onDragStart: () => { followSpot = false; },
   ...baseMapMessages,
 };
 
+// On a phone the panel sits across the top and folds away, so the Earth stays centered.
+const globePosition = ({ lat, lng }) => {
+  const left = matchMedia('(max-width: 640px)').matches ? 0 : byId('rail').getBoundingClientRect().right;
+  return { lat, lng, zoom: fitGlobeZoom(innerWidth - left, innerHeight, lat), clearOf: { left } };
+};
+
+const VIEWS = {
+  globe: {
+    layers: GLOBE_LAYERS,
+    loadLibrary: loadMapLibre,
+    open: (from) => new GlobeMap(byId('globe'), globePosition(from), mapCallbacks),
+  },
+  flat: {
+    layers: FLAT_LAYERS,
+    loadLibrary: loadLeaflet,
+    open: (from) => new FlatMap(byId('map'), from, mapCallbacks),
+  },
+};
+let viewMode = load('view') !== 'flat' && canDrawBasemap() ? 'globe' : 'flat';
+
 const showToggle = () => {
   viewToggle.textContent = viewMode === 'globe' ? 'Flat map' : '3D globe';
   viewToggle.setAttribute('aria-pressed', String(viewMode === 'globe'));
 };
 
-// Each kind of map holds a lot of memory, which matters most on phones, so only one exists at a time.
-function useGlobe(next) {
-  globe = next;
-  flatContainer.hidden = true;
-  flatBasemap?.then((basemap) => basemap?.remove());
-  flatBasemap = null;
-  view = next;
-  viewMode = 'globe';
-  layerKinds = GLOBE_LAYERS;
-  layerTarget = next;
-  creditWatcher.observe(next.creditBox);
-}
-
-function useFlat({ lat, lng, zoom }) {
-  if (globe) {
-    creditWatcher.unobserve(globe.creditBox);
-    globe.remove();
-    globe = null;
-  }
-  flatContainer.hidden = false;
-  map.invalidateSize({ animate: false });
-  map.setView([lat, lng], Math.min(Math.max(Math.round(zoom), map.getMinZoom()), map.getMaxZoom()), { animate: false });
-  startFlatBasemap();
-  view = flatView;
-  viewMode = 'flat';
-  layerKinds = FLAT_LAYERS;
-  layerTarget = map;
-}
-
-function stopAllLayers() {
+// Each kind of map holds a lot of memory, which matters most on phones, so only one is kept at a time.
+function closeMap() {
   for (const id of enabled) {
     controllers[id].stop();
     panel.setStatus(id, undefined);
@@ -604,68 +559,80 @@ function stopAllLayers() {
   fill?.stop();
   fill = null;
   view.closePopup();
-  view.clearSpot();
+  creditWatcher.unobserve(view.creditBox);
+  view.remove();
   pointer = null;
   readout.hidden = true;
 }
 
-function startAllLayers() {
-  controllers = makeControllers(layerTarget, layerKinds);
-  for (const id of enabled) controllers[id].start();
-  const entry = fillId ? fillById.get(fillId) : null;
-  if (entry) {
-    fill = makeFillController(entry);
-    fill.start();
-  }
-  if (spot) view.setSpot(spot.lat, spot.lng);
-  refreshTimelineVisibility();
-}
+const showOnly = (mode) => {
+  byId('globe').hidden = mode !== 'globe';
+  byId('map').hidden = mode !== 'flat';
+};
 
-async function switchView(mode) {
-  if (mode === viewMode) return;
-  viewToggle.disabled = true;
-  const { lat, lng, zoom } = view.position();
+// Opens a kind of map in place of the one showing, which stays if the new one can't be opened.
+async function showMap(mode) {
+  const { layers, loadLibrary, open } = VIEWS[mode];
+  expectMap();
+  let next;
   try {
-    if (mode === 'globe') {
-      const next = await openGlobe(lat, lng);
-      stopAllLayers();
-      useGlobe(next);
-    } else {
-      stopAllLayers();
-      useFlat({ lat, lng, zoom: Math.max(zoom, 3) });
-    }
-    save('view', viewMode);
-    startAllLayers();
-  } catch {
-    globeContainer.hidden = true;
-    showNotice("Can't load the globe right now. The flat map still works.");
+    await loadLibrary();
+    const { lat, lng, zoom } = view?.position() ?? {};
+    next = open(view ? { lat, lng, zoom: Math.max(zoom, 3) } : opening);
+  } catch (error) {
+    stopExpecting();
+    // A map that failed to start can leave its box behind, on top of the one still working.
+    if (view) showOnly(viewMode);
+    throw error;
   }
-  viewToggle.disabled = false;
+  if (view) closeMap();
+  view = next;
+  viewMode = mode;
+  showOnly(mode);
+  layerKinds = layers;
+  creditWatcher.observe(view.creditBox);
+  controllers = makeControllers(view.target, layerKinds);
+  for (const id of enabled) controllers[id].start();
+  startFill();
+  if (spot) view.setSpot(spot.lat, spot.lng);
+  for (const task of waitingForMap.splice(0)) task();
+  keepSpotInView();
   showToggle();
 }
 
-if (canDrawBasemap()) {
-  viewToggle.hidden = false;
-  viewToggle.addEventListener('click', () => switchView(viewMode === 'globe' ? 'flat' : 'globe'));
+viewToggle.addEventListener('click', async () => {
+  const mode = viewMode === 'globe' ? 'flat' : 'globe';
+  viewToggle.disabled = true;
+  try {
+    await showMap(mode);
+    save('view', mode);
+  } catch {
+    showNotice(mode === 'globe' ? "Can't load the globe right now. The flat map still works." : "Can't load the flat map right now. The globe still works.");
+  }
+  viewToggle.disabled = false;
+});
+
+// Tries once more if the library doesn't arrive, and then the other kind of map.
+async function openFirstMap() {
+  const other = viewMode === 'globe' ? 'flat' : 'globe';
+  viewToggle.disabled = true;
+  for (const mode of [viewMode, viewMode, other]) {
+    try {
+      await showMap(mode);
+      viewToggle.disabled = false;
+      return;
+    } catch {
+      await new Promise((resolve) => { setTimeout(resolve, RETRY_MAP_MS); });
+    }
+  }
+  say("The map didn't load. Check your connection and reload the page.");
 }
 
 // ---- Start whatever was on last time ----
-// The globe is where visitors land, unless they last chose the flat map.
-let openedOnGlobe = false;
-if (load('view') !== 'flat' && canDrawBasemap()) {
-  const { lat, lng } = map.getCenter();
-  try {
-    useGlobe(await openGlobe(lat, lng));
-    controllers = makeControllers(layerTarget, layerKinds);
-    openedOnGlobe = true;
-  } catch {
-    globeContainer.hidden = true;
-    flatContainer.hidden = false;
-  }
-}
-if (!openedOnGlobe) startFlatBasemap();
-showToggle();
-
+// The globe is where visitors land, unless they last chose the flat map. What it needs is asked for before
+// anything else, and none of it waits for another part.
+startBasemap();
+if (viewMode === 'flat') byId('globe').hidden = true;
 const remembered = new Set(enabled);
 enabled.clear();
 for (const { id } of overlayDefinitions) {
@@ -675,3 +642,8 @@ const savedFill = load('fill');
 if (savedFill && fillById.has(savedFill)) setFill(savedFill);
 else panel.setActiveFill(null, {});
 refreshTimelineVisibility();
+if (enabled.has('wind')) service.load(windLevel, model, timeline.time(), windThin(windLevel, model, 0)).catch(() => {});
+if (enabled.has('worldradar')) prepareWorldRadar();
+if (canDrawBasemap()) viewToggle.hidden = false;
+showToggle();
+openFirstMap();

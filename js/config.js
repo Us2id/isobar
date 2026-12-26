@@ -5,9 +5,8 @@ const HOUR = 60 * MINUTE;
 const OPENGEO = 'https://opengeo.ncep.noaa.gov/geoserver';
 const NOWCOAST = 'https://nowcoast.noaa.gov/geoserver';
 
-export const BASEMAP_STYLE = 'https://tiles.openfreemap.org/styles/fiord';
 export const BASEMAP_ATTRIBUTION =
-  '<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a>, data from <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, <a href="https://versatiles.org/" target="_blank" rel="noopener">VersaTiles</a>';
 export const NWS_API = 'https://api.weather.gov';
 export const OPEN_METEO_API = 'https://api.open-meteo.com/v1/forecast';
 
@@ -22,6 +21,7 @@ export const NWS_COVERAGE = [
 
 // The lower 48 states, used for the opening view.
 const US_BOUNDS = [[24, -125], [50, -66]];
+const US_CENTER = { lat: 38, lng: -95.5 };
 
 // Where a map a visitor hasn't moved yet opens: their part of the world, judged from the device's
 // time zone, so it needs no location permission and sends nothing anywhere.
@@ -31,10 +31,10 @@ const SOUTH_AMERICA = /^America\/(Sao_Paulo|Argentina|Santiago|Montevideo|Asunci
 export function openingView(timeZone, utcOffsetMinutes) {
   const zone = timeZone ?? '';
   const inUs = /^America\/(New_York|Detroit|Chicago|Denver|Phoenix|Los_Angeles|Boise|Indiana|Kentucky|Menominee|North_Dakota)/.test(zone) || zone.startsWith('US/');
-  if (inUs) return { bounds: US_BOUNDS, radar: 'radar' };
-  const latitude = SOUTH_AMERICA.test(zone) ? -18 : REGION_LATITUDE[zone.split('/')[0]] ?? 20;
-  const longitude = Math.max(-170, Math.min(170, (utcOffsetMinutes / 60) * 15));
-  return { center: [latitude, longitude], zoom: 4, radar: 'worldradar' };
+  if (inUs) return { ...US_CENTER, bounds: US_BOUNDS, radar: 'radar' };
+  const lat = SOUTH_AMERICA.test(zone) ? -18 : REGION_LATITUDE[zone.split('/')[0]] ?? 20;
+  const lng = Math.max(-170, Math.min(170, (utcOffsetMinutes / 60) * 15));
+  return { lat, lng, zoom: 4, radar: 'worldradar' };
 }
 
 // Lower layers first. Each gets its own map pane so the stacking never depends on load order.

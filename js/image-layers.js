@@ -1,4 +1,5 @@
 // Layers that arrive as finished map images: NASA GIBS, NOAA map services and RainViewer.
+import { flatTiles } from './flat-tiles.js';
 import { chooseGibsTime, dayBefore, describeGibsTime, isDailyStamp, timesToTry } from './gibs-day.js';
 import { repeatWhileVisible } from './schedule.js';
 
@@ -201,68 +202,6 @@ export class GibsLayer extends TileLayerBase {
   }
 }
 
-// NOAA ArcGIS services draw any rectangle on request, so each tile asks for its own.
-const ArcgisTiles = L.TileLayer.extend({
-  initialize(baseUrl, options) {
-    L.TileLayer.prototype.initialize.call(this, baseUrl, options);
-    this.baseUrl = baseUrl;
-  },
-  getTileUrl(coords) {
-    const bounds = this._tileCoordsToBounds(coords);
-    const crs = L.CRS.EPSG3857;
-    const sw = crs.project(bounds.getSouthWest());
-    const ne = crs.project(bounds.getNorthEast());
-    const size = this.getTileSize();
-    const params = new URLSearchParams({
-      bbox: `${sw.x},${sw.y},${ne.x},${ne.y}`,
-      bboxSR: '3857',
-      imageSR: '3857',
-      size: `${size.x},${size.y}`,
-      format: this.options.image ? 'png' : 'png32',
-      transparent: 'true',
-      f: 'image',
-    });
-    if (this.options.show) params.set('layers', `show:${this.options.show.join(',')}`);
-    return `${this.baseUrl}${this.options.image ? '/exportImage' : '/export'}?${params}`;
-  },
-});
-
-// For services that paint "nothing to report" in plain white, which glares on a dark map.
-const WHITE = 245;
-const ClearWhiteTiles = ArcgisTiles.extend({
-  createTile(coords, done) {
-    const canvas = document.createElement('canvas');
-    const size = this.getTileSize();
-    canvas.width = size.x;
-    canvas.height = size.y;
-    const image = new Image();
-    image.crossOrigin = 'anonymous';
-    image.onload = () => {
-      const context = canvas.getContext('2d', { willReadFrequently: true });
-      context.drawImage(image, 0, 0);
-      const pixels = context.getImageData(0, 0, size.x, size.y);
-      const { data } = pixels;
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i] > WHITE && data[i + 1] > WHITE && data[i + 2] > WHITE) data[i + 3] = 0;
-      }
-      context.putImageData(pixels, 0, 0);
-      done(null, canvas);
-    };
-    const load = () => { image.src = this.getTileUrl(coords); };
-    let retried = false;
-    image.onerror = (error) => {
-      if (retried) {
-        done(error, canvas);
-      } else {
-        retried = true;
-        setTimeout(load, TILE_RETRY_MS);
-      }
-    };
-    load();
-    return canvas;
-  },
-});
-
 export class ArcgisLayer extends TileLayerBase {
   start() {
     super.start();
@@ -282,6 +221,7 @@ export class ArcgisLayer extends TileLayerBase {
   }
 
   makeLayer() {
+    const { ArcgisTiles, ClearWhiteTiles } = flatTiles();
     const Tiles = this.entry.clearWhite ? ClearWhiteTiles : ArcgisTiles;
     return new Tiles(`${NOAA_SERVICES}/${this.entry.service}`, {
       pane: this.pane,
@@ -323,13 +263,36 @@ const RAINVIEWER_CHECK_MS = 5 * 60_000;
 const LOOP_STEP_MS = 650;
 const LOOP_PAUSE_FRAMES = 4;
 
+async function askRainViewer() {
+  const response = await fetch(RAINVIEWER_MAPS, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`RainViewer returned ${response.status}`);
+  return response.json();
+}
+let askedEarly = null;
+
+// Asks which pictures there are before there's a map to put them on. The answer is only good for a minute,
+// because a new picture comes every few.
+export function prepareWorldRadar() {
+  const early = { maps: askRainViewer(), until: Date.now() + 60_000 };
+  early.maps.catch(() => {});
+  askedEarly = early;
+}
+
+function radarMaps() {
+  const early = askedEarly;
+  askedEarly = null;
+  return early && Date.now() < early.until ? early.maps : askRainViewer();
+}
+
 export class RainViewerLayer {
   constructor(map, { onStatus, onLoopChange, pane, opacity, attribution }) {
     Object.assign(this, { map, onStatus, onLoopChange, pane, opacity, attribution });
-    this.frame = null;
+    this.frame = null; // the picture on the map
+    this.coming = null; // a newer one, loading out of sight
     this.path = null;
     this.maps = null;
     this.loop = null;
+    this.playWhenReady = false;
     this.stopOnMove = () => this.stopLoopPlayback();
   }
 
@@ -341,10 +304,12 @@ export class RainViewerLayer {
 
   stop() {
     this.active = false;
+    this.playWhenReady = false;
     this.stopLoopPlayback();
     this.stopLoop?.();
-    if (this.frame) this.map.removeLayer(this.frame);
+    for (const picture of [this.frame, this.coming]) if (picture) this.map.removeLayer(picture);
     this.frame = null;
+    this.coming = null;
     this.path = null;
   }
 
@@ -367,9 +332,7 @@ export class RainViewerLayer {
 
   async check() {
     try {
-      const response = await fetch(RAINVIEWER_MAPS, { signal: AbortSignal.timeout(20_000) });
-      if (!response.ok) throw new Error(`RainViewer returned ${response.status}`);
-      this.maps = await response.json();
+      this.maps = await radarMaps();
     } catch (error) {
       if (this.active) this.onStatus({ state: 'error', message: "Can't reach RainViewer. Retrying.", dataTime: this.time });
       throw error;
@@ -382,22 +345,28 @@ export class RainViewerLayer {
       this.showLatest();
     }
     this.reportAge();
+    if (this.playWhenReady) this.playLoop();
   }
 
   reportAge() {
     this.onStatus({ state: 'ok', dataTime: this.time, staleAfterMs: 40 * 60_000, provider: 'RainViewer' });
   }
 
+  // The first picture appears tile by tile. Later ones load out of sight, so the radar never blinks.
   showLatest() {
+    if (!this.frame) {
+      this.frame = this.tileLayer(this.path, this.opacity).addTo(this.map);
+      return;
+    }
+    if (this.coming) this.map.removeLayer(this.coming);
     const next = this.tileLayer(this.path, 0);
+    this.coming = next;
     next.once('load', () => setTimeout(() => {
-      if (!this.active) {
-        this.map.removeLayer(next);
-        return;
-      }
-      next.setOpacity(this.opacity);
-      if (this.frame && this.frame !== next) this.map.removeLayer(this.frame);
+      if (this.coming !== next) return; // switched off, or overtaken by a newer one
+      this.map.removeLayer(this.frame);
       this.frame = next;
+      this.coming = null;
+      next.setOpacity(this.loop ? 0 : this.opacity);
     }));
     next.addTo(this.map);
   }
@@ -408,7 +377,9 @@ export class RainViewerLayer {
 
   // Steps through the past two hours, holding a moment on the newest frame.
   playLoop() {
-    if (this.loop || !this.maps || !this.active) return;
+    if (this.loop || !this.active) return;
+    this.playWhenReady = !this.maps;
+    if (!this.maps) return;
     const past = this.maps.radar.past;
     const chosen = past.filter((_, index) => (past.length - 1 - index) % 2 === 0);
     const frames = chosen.map(({ path, time }) => ({ time: time * 1000, layer: this.tileLayer(path, 0).addTo(this.map) }));

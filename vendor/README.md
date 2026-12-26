@@ -1,6 +1,6 @@
 # Third-party files
 
-These are copies from npm, kept in the repo so the site has no build step and doesn't depend on a CDN. Each folder keeps its license. Only `jpx` is modified, as described below.
+These are copies from npm, kept in the repo so there's nothing to install and the site doesn't depend on a CDN. Each folder keeps its license. Only `jpx` is modified, as described below.
 
 | Folder | Package | Version | License |
 |---|---|---|---|

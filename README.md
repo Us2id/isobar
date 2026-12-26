@@ -33,7 +33,18 @@ Clicking the map shows the next 48 hours and 7 days from the National Weather Se
 
 The moving lines follow the forecast and are sped up so you can see them. They don't show the air or water moving live.
 
-Place names come in by importance as you zoom: major countries first, then smaller countries and capitals, then states, then cities by size, then towns and villages. `PLACE_LADDER` in `js/basemap.js` holds the zoom for each kind.
+Place names come in by importance as you zoom: major countries first, then smaller countries and capitals, then states, then cities by size, then towns and villages. `PLACE_LADDER` in `js/base-style.js` holds the zoom for each kind.
+
+## Why it opens quickly
+
+The opening view needs about 1 MB, and no part of it waits for another:
+
+- The site brings its own small world map (`data/`), so coastlines, borders and names show even when every map server is slow or down. Map servers are only asked for closer tiles, and the coarser map stays on screen until those arrive.
+- The site's own scripts come packed into one file, and `index.html` asks for everything the first view needs side by side.
+- Wind and colors appear first from NOAA's smallest files, a tenth of the full download, and sharpen when the full ones arrive. Those files only exist for every third hour, so the wind and pressure lines can be up to an hour from the time you pick. The layer names the hour it shows.
+- If NOAA takes more than 3.5 seconds, ECMWF's forecast stands in, and the layer says so.
+
+When you change how the page starts, time it in a normal Chrome window with an empty cache. HTTP/3 has to be on, as it is for visitors: on the network this was tested on, one map server was more than 20 times slower with it than without. Private windows skip the early connections, so they look slower than they should.
 
 Tested in Chrome, in WebKit (the engine behind Safari) and in Chrome on an Android phone emulator. Two things differ in Safari: cyclone tracks don't load, because GDACS's bot check blocks the request, so the layer says "tracks unavailable here" and still shows the storms; and the wind lines run at 30 frames a second on the flat map rather than 60.
 
@@ -49,6 +60,14 @@ python3 -m http.server 8000
 
 Then open <http://localhost:8000>.
 
+The page loads the packed files in `dist/`. After changing anything in `js/` or `css/`, pack them again, or let `npm start` do both:
+
+```sh
+npm run build
+```
+
+A test fails if you forget.
+
 ## Test it
 
 The tests need Node 20 or newer, with no packages to install.
@@ -57,7 +76,7 @@ The tests need Node 20 or newer, with no packages to install.
 npm test
 ```
 
-They cover the data handling: the GRIB decoders, picking the newest run, finding, sharing and cancelling downloads, the layer catalog and its formulas, forecast and alert parsing, fallbacks, scheduling and the chart's layout. They also cover how search and the time bar behave. Drawing on the map isn't covered, so check that in a browser after changing it.
+They cover the data handling: the GRIB decoders, picking the newest run, finding, sharing and cancelling downloads, the layer catalog and its formulas, forecast and alert parsing, fallbacks, scheduling and the chart's layout. They also cover how search and the time bar behave, the world map in `data/`, and that `dist/` is up to date. Drawing on the map isn't covered, so check that in a browser after changing it.
 
 Two more tools download real data, so they aren't part of `npm test`:
 
@@ -78,7 +97,7 @@ The site appears at `https://<your-username>.github.io/<repository>/`. Every lat
 
 ## How it's organized
 
-There's no framework and no build step. What's in `js/` is exactly what the browser runs.
+There's no framework and nothing to install. `tools/build.js` joins the files in `js/` into one, without changing the code.
 
 | File | What it does |
 |---|---|
@@ -91,10 +110,12 @@ There's no framework and no build step. What's in `js/` is exactly what the brow
 | `grid-worker.js`, `grid-service.js` | Run that off the main thread, and remember recent results. |
 | `jobs.js` | Shares a download between layers, and cancels it once none of them needs it. |
 | `grib2.js`, `aec.js`, `jpeg2000.js` | Read GRIB2 in the browser, including ECMWF's CCSDS packing and NOAA's JPEG 2000. |
+| `stopgaps.js` | What a layer shows while the data it wants is on its way. |
 | `field-layer.js`, `field-paint.js`, `palettes.js` | Paint a field onto map tiles. |
 | `flow-layer.js`, `isobars.js`, `points-layers.js` | Moving lines, pressure lines, cyclones, airports and events. |
 | `image-layers.js`, `gibs-day.js`, `wms-layer.js` | Layers that arrive as finished images. |
-| `basemap.js` | The base map's colors, Latin-only names and the place-name ladder. |
+| `basemap.js`, `base-style.js`, `base-tiles.js` | The map under the weather: its colors and place-name ladder, and where its shapes come from. |
+| `flat-map.js`, `flat-tiles.js`, `libraries.js` | The flat map, whose library is only downloaded when someone opens it. |
 | `globe.js`, `globe-layers.js`, `globe-flow.js`, `globe-helpers.js`, `png.js` | The 3D globe: MapLibre's globe view, with every layer above drawn on it. Only the drawing differs; data, timing and status are shared with the flat map. |
 | `panel.js`, `timeline.js`, `search.js` | The layer list, the time bar and place search. |
 | `forecast.js`, `point-data.js`, `strip.js`, `meteogram.js` | Everything for a clicked point. |
@@ -107,9 +128,9 @@ There's no framework and no build step. What's in `js/` is exactly what the brow
 - [RainViewer](https://www.rainviewer.com/api.html)'s free API is for personal, educational and small community use, and requires the "Weather data by RainViewer" credit beside its data. It's limited to zoom 7 and 100 requests a minute for each visitor.
 - [Open-Meteo](https://open-meteo.com/) data is CC BY 4.0, and its free API is for non-commercial use, under 10,000 calls a day. Keep the "Weather data by Open-Meteo.com" link beside its data.
 - [GDACS](https://www.gdacs.org/) cyclone data and [Iowa Environmental Mesonet](https://mesonet.agron.iastate.edu/) airport data are credited on the map while those layers are on.
-- The base map is [OpenFreeMap](https://openfreemap.org/) with [OpenMapTiles](https://www.openmaptiles.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright) data, drawn by [MapLibre GL](https://maplibre.org/) on the globe and through [Leaflet](https://leafletjs.com/) on the flat map. Keep their credits.
+- The base map is [OpenStreetMap](https://www.openstreetmap.org/copyright) data. The world view in `data/` is made from [OpenFreeMap](https://openfreemap.org/)'s tiles, in the [OpenMapTiles](https://www.openmaptiles.org/) schema, and is under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/) (see [data/README.md](data/README.md)). Closer tiles come from [VersaTiles](https://versatiles.org/), with OpenFreeMap as the backup. Both are free public services without guarantees, so consider supporting them. [MapLibre GL](https://maplibre.org/) draws the map, through [Leaflet](https://leafletjs.com/) on the flat one. Keep their credits.
 - The bundled libraries and font are listed in [vendor/README.md](vendor/README.md).
 
 ## License
 
-[MIT](LICENSE) for the code in this repository. The files in `vendor/` keep their own licenses.
+[MIT](LICENSE) for the code in this repository. The files in `vendor/` keep their own licenses, and the map in `data/` is under the ODbL.

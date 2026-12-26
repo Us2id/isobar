@@ -1,13 +1,25 @@
 // Moving lines that follow a vector field: wind, or ocean currents. The lines move through one
 // forecast time and are sped up so they can be seen. leaflet-velocity draws them.
+import { fieldById, sourceFor } from './catalog/fields.js';
 import { fromDegrees, sampleGrid } from './grid-math.js';
 import { LatestLoad } from './jobs.js';
 import { repeatWhileVisible } from './schedule.js';
+import { hasSmallFiles } from './sources.js';
 import { loadProblem } from './status.js';
+import { stopgapsFor } from './stopgaps.js';
 
 const CHECK_MS = 15 * 60_000;
 const RETRY_MS = 3 * 60_000;
 const CANT_REACH = "Can't load this layer. Retrying.";
+// From this zoom on, points 1° apart are too far apart on screen.
+const CLOSE_ZOOM = 4;
+
+// How far apart the wind's points can be at a zoom: every 4th is a quarter of the download, but only where
+// NOAA has files with just those.
+export function windThin(fieldId, model, zoom) {
+  const { product } = sourceFor(fieldById(fieldId), model);
+  return zoom < CLOSE_ZOOM && hasSmallFiles(product, 4) ? 4 : 2;
+}
 
 // leaflet-velocity draws every value it gets, so gaps (land, for currents) become still water.
 const withoutGaps = (values) => {
@@ -17,8 +29,12 @@ const withoutGaps = (values) => {
 };
 
 export class FlowLayer {
-  constructor(map, service, { fieldId, getModel, getTime, onStatus, pane, attribution, style, thin = 2 }) {
+  // Without `thin`, the spacing of the points follows the zoom.
+  constructor(map, service, { fieldId, getModel, getTime, onStatus, pane, attribution, style, thin }) {
     Object.assign(this, { map, service, fieldId, getModel, getTime, onStatus, pane, attribution, style, thin });
+    this.onZoom = () => {
+      if (this.askedThin && this.askedThin !== this.wantedThin()) this.update();
+    };
     this.loads = new LatestLoad(service);
     this.active = false;
     this.layer = null;
@@ -29,16 +45,19 @@ export class FlowLayer {
     this.active = true;
     this.map.attributionControl.addAttribution(this.attribution);
     this.onStatus({ state: 'loading' });
+    this.map.on('zoomend', this.onZoom);
     this.stopLoop = repeatWhileVisible(() => this.refresh(), { intervalMs: CHECK_MS, retryMs: RETRY_MS });
   }
 
   stop() {
     this.active = false;
+    this.map.off('zoomend', this.onZoom);
     this.loads.cancel();
     this.stopLoop?.();
     this.map.attributionControl.removeAttribution(this.attribution);
     this.detach();
     this.result = null;
+    this.stopgap = null;
   }
 
   // The chosen time, model or height changed.
@@ -56,26 +75,45 @@ export class FlowLayer {
     }
   }
 
+  wantedThin() {
+    return this.thin ?? windThin(this.fieldId, this.getModel(), this.map.getZoom());
+  }
+
   // Fetches what another time will need, without showing it.
   prefetch(time, signal) {
-    return this.service.load(this.fieldId, this.getModel(), time, this.thin, signal);
+    return this.service.load(this.fieldId, this.getModel(), time, this.wantedThin(), signal);
   }
 
   async refresh() {
     if (!this.result) this.onStatus({ state: 'loading' });
+    const { fieldId } = this;
+    const model = this.getModel();
+    const time = this.getTime();
+    const thin = this.wantedThin();
+    this.askedThin = thin;
     try {
-      const result = await this.loads.get(this.fieldId, this.getModel(), this.getTime(), this.thin);
-      if (!result) return;
-      if (result !== this.result) {
-        this.result = result;
-        if (this.layer) this.layer.setData(this.velocityData());
-        else this.attach();
-      }
-      this.onStatus({ state: 'ok', validTime: result.validTime, source: result.product });
+      const result = await this.loads.get(fieldId, model, time, thin, {
+        // The wind at another height is no reason to wait with this one.
+        stopgaps: stopgapsFor(fieldById(fieldId), model, time, thin, { standInThin: 2, showing: this.shownField === fieldId ? this.result : null }),
+        onEarly: (early, stopgap) => this.show(early, stopgap),
+      });
+      if (result) this.show(result);
     } catch (error) {
-      this.onStatus(loadProblem(error, CANT_REACH, this.result?.validTime));
+      this.onStatus(loadProblem(error, this.stopgap?.problem ?? CANT_REACH, this.result?.validTime));
       throw error;
     }
+  }
+
+  // `stopgap` says what's special about it when it isn't what was asked for, but stands in until that comes.
+  show(result, stopgap = null) {
+    this.stopgap = stopgap;
+    this.shownField = this.fieldId;
+    if (result !== this.result) {
+      this.result = result;
+      if (this.layer) this.layer.setData(this.velocityData());
+      else this.attach();
+    }
+    this.onStatus({ state: 'ok', validTime: result.validTime, source: result.product, note: stopgap?.note });
   }
 
   // The layout leaflet-velocity expects, which matches the grib2json tool's output.

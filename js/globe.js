@@ -1,15 +1,14 @@
 // The optional 3D globe. Layers written for the flat map also run here. They ask the map for a small
 // part of Leaflet's interface, and this file provides that part on top of MapLibre's globe view. Only
 // their drawing differs, and that lives in globe-layers.js.
-import { adaptStyle } from './basemap.js';
-import { BASEMAP_ATTRIBUTION, BASEMAP_STYLE } from './config.js';
+import { baseStyle } from './base-style.js';
+import { addBaseProtocols, prepareCloserTiles, watchBasemap } from './basemap.js';
+import { BASEMAP_ATTRIBUTION } from './config.js';
 import { el } from './dom.js';
 import { paintTile } from './field-paint.js';
 import { diskRadius, globeStyle, slotId, toFlatZoom, toGlobeZoom } from './globe-helpers.js';
 import { encodePng } from './png.js';
 
-const STYLE_TIMEOUT_MS = 15_000;
-const SLOW_MS = 8_000;
 const TILE_RETRY_MS = 1500;
 const CREDIT_PREFIX = '<a href="https://maplibre.org" target="_blank" rel="noopener">MapLibre</a>';
 const CHANGE_MS = 400;
@@ -127,6 +126,7 @@ let protocolsAdded = false;
 function addProtocols() {
   if (protocolsAdded) return;
   protocolsAdded = true;
+  addBaseProtocols();
   maplibregl.addProtocol(TILE_SCHEME, loadTile);
   maplibregl.addProtocol(CLEAR_WHITE_SCHEME, ({ url }, { signal }) => adjustTile(url, signal, clearWhite));
   maplibregl.addProtocol(CLOUD_SCHEME, ({ url }, { signal }) => adjustTile(url, signal, cloudsOnly(false)));
@@ -324,15 +324,7 @@ export class GlobeMarkers {
 
 // ---- The globe itself ----
 export class GlobeMap {
-  // Fetches the map style first, so a failure here leaves the flat map untouched.
-  static async create(container, position, callbacks) {
-    const response = await fetch(BASEMAP_STYLE, { signal: AbortSignal.timeout(STYLE_TIMEOUT_MS) });
-    if (!response.ok) throw new Error(`Base map style returned ${response.status}`);
-    const style = globeStyle(adaptStyle(await response.json()));
-    return new GlobeMap(container, style, position, callbacks);
-  }
-
-  constructor(container, style, { lat, lng, zoom, clearOf }, { onClick, onPointer, onDragStart, onSlow, onUnavailable, onLoaded }) {
+  constructor(container, { lat, lng, zoom, clearOf }, { onClick, onPointer, onDragStart, onUnavailable, onLoaded }) {
     addProtocols();
     this.container = container;
     // Keeps the Earth centered in the space left beside the layer panel.
@@ -347,7 +339,7 @@ export class GlobeMap {
     container.hidden = false;
     this.map = new maplibregl.Map({
       container,
-      style,
+      style: globeStyle(baseStyle()),
       center: [lng, lat],
       zoom,
       minZoom: 0,
@@ -369,8 +361,9 @@ export class GlobeMap {
     this.renderCredits();
 
     // A soft glow behind the Earth, instead of an atmosphere drawn over the data.
-    this.glow = el('div', { class: 'globe-glow' });
+    this.glow = el('div', { class: 'globe-glow is-waiting' });
     container.prepend(this.glow);
+    map.once('render', () => this.glow.classList.remove('is-waiting'));
     const placeGlow = () => {
       const radius = diskRadius(map.getZoom(), map.getCenter().lat, container.clientHeight);
       const { x, y } = map.project(map.getCenter());
@@ -394,29 +387,10 @@ export class GlobeMap {
       for (const [id, owner] of [...this.tileOwners]) owner.checkDone(id, true);
     });
 
-    // A long first load gets a message, because a blank Earth looks broken. So does a real failure.
-    let failedSinceIdle = false;
-    let settled = false;
-    const slowTimer = setTimeout(() => {
-      if (!settled && !failedSinceIdle) onSlow();
-    }, SLOW_MS);
-    map.on('error', (event) => {
-      const owner = this.tileOwners.get(event.sourceId);
-      if (owner) {
-        owner.tileFailed(event.sourceId);
-        return;
-      }
-      failedSinceIdle = true;
-      onUnavailable();
-    });
-    map.on('idle', () => {
-      settled = true;
-      clearTimeout(slowTimer);
-      if (!failedSinceIdle) onLoaded();
-      failedSinceIdle = false;
-    });
-    this.stopSlowTimer = () => clearTimeout(slowTimer);
+    map.on('error', ({ sourceId }) => this.tileOwners.get(sourceId)?.tileFailed(sourceId));
+    watchBasemap([[map, ['base', 'names']]], { onUnavailable, onLoaded });
 
+    map.once('zoomstart', prepareCloserTiles);
     map.on('moveend', () => { this.goingToZoom = null; });
 
     map.on('click', (event) => {
@@ -469,6 +443,11 @@ export class GlobeMap {
 
   unwatchTiles(id) {
     this.tileOwners.delete(id);
+  }
+
+  // What the layers draw on.
+  get target() {
+    return this;
   }
 
   // ---- The part of Leaflet's map interface the layers use ----
@@ -579,7 +558,6 @@ export class GlobeMap {
 
   remove() {
     this.alive = false;
-    this.stopSlowTimer();
     this.closePopup();
     this.map.remove();
     this.container.replaceChildren();

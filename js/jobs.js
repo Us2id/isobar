@@ -76,18 +76,43 @@ export class LatestLoad {
   }
 
   // Resolves with the field, or with null if something newer was asked for in the meantime.
-  async get(fieldId, model, time, thin) {
+  // `stopgaps` are other ways to have something on the map sooner, best first. Each is a model and how thin,
+  // and may wait a while before it's tried. What they bring goes to onEarly(result, stopgap), as long as the
+  // field itself hasn't come and nothing better has. If it can't be loaded at all, they get their chance
+  // before this fails.
+  async get(fieldId, model, time, thin, { stopgaps = [], onEarly } = {}) {
     const before = this.current;
     const mine = new AbortController();
     this.current = mine;
     const loading = this.service.load(fieldId, model, time, thin, mine.signal);
+    const early = new AbortController();
+    mine.signal.addEventListener('abort', () => early.abort(mine.signal.reason), { once: true });
+    let hurry;
+    const cantWait = new Promise((resolve) => { hurry = resolve; });
+    let shown = Infinity;
+    const attempts = stopgaps.map(async (stopgap, place) => {
+      let timer;
+      await Promise.race([new Promise((resolve) => { timer = setTimeout(resolve, stopgap.afterMs ?? 0); }), cantWait]);
+      clearTimeout(timer);
+      if (early.signal.aborted || place > shown) return;
+      const result = await this.service.load(fieldId, stopgap.model, time, stopgap.thin, early.signal);
+      if (early.signal.aborted || place > shown) return;
+      shown = place;
+      onEarly(result, stopgap);
+    });
+    const allTried = Promise.allSettled(attempts);
     before?.abort();
     try {
       const result = await loading;
       return this.current === mine ? result : null;
     } catch (error) {
+      hurry();
+      await allTried;
       if (this.current !== mine) return null;
       throw error;
+    } finally {
+      early.abort();
+      hurry();
     }
   }
 

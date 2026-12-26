@@ -2,7 +2,7 @@
 // download when two layers want the same field, and stops one that nobody wants any more.
 import { fieldById, sourceFor } from './catalog/fields.js';
 import { SharedJob } from './jobs.js';
-import { ENDS_SOONER, PRODUCTS, runsFor } from './sources.js';
+import { ENDS_SOONER, productFor, runsFor } from './sources.js';
 
 const CACHE_SIZE = 12;
 // Long enough for a slow connection. The loader notices a stalled download itself, much sooner.
@@ -50,7 +50,7 @@ export class GridService {
   load(fieldId, model, time, thin = 1, signal) {
     const hour = Math.round(time / HOUR) * HOUR;
     const source = sourceFor(fieldById(fieldId), model);
-    const [newest] = runsFor(PRODUCTS[source.product], source.fields, hour);
+    const [newest] = runsFor(productFor(source.product, thin), source.fields, hour);
     if (!newest) return Promise.reject(new Error(ENDS_SOONER));
     const key = [fieldId, source.product, thin, newest.run, newest.hour].join('|');
     const kept = this.cache.get(key);

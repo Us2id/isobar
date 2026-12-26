@@ -1,33 +1,16 @@
 // Colors the map from a forecast field, and answers "what's the value here?".
-import { sourceFor, usesFallback } from './catalog/fields.js';
-import { paintTile, samplerFor } from './field-paint.js';
+import { usesFallback } from './catalog/fields.js';
+import { samplerFor } from './field-paint.js';
+import { flatTiles } from './flat-tiles.js';
 import { LatestLoad } from './jobs.js';
 import { buildLookup } from './palettes.js';
 import { repeatWhileVisible } from './schedule.js';
 import { loadProblem } from './status.js';
+import { stopgapsFor } from './stopgaps.js';
 
 const CHECK_MS = 15 * 60_000;
 const RETRY_MS = 3 * 60_000;
 const CANT_REACH = "Can't load this layer. Retrying.";
-
-const PaintedLayer = L.GridLayer.extend({
-  initialize(grid, lookup, sample, options) {
-    L.GridLayer.prototype.initialize.call(this, options);
-    Object.assign(this, { grid, lookup, sample });
-  },
-  createTile(coords) {
-    // Above zoom 6 the grid is far coarser than the screen, so a smaller canvas looks the same.
-    const size = coords.z >= 6 ? 128 : 256;
-    const tile = L.DomUtil.create('canvas', 'leaflet-tile');
-    tile.width = size;
-    tile.height = size;
-    const context = tile.getContext('2d');
-    const image = context.createImageData(size, size);
-    paintTile(image.data, size, coords, this.grid, this.grid.values, this.lookup, this.sample);
-    context.putImageData(image, 0, 0);
-    return tile;
-  },
-});
 
 export class FieldLayer {
   constructor(map, service, entry, { getModel, getTime, onStatus, pane, opacity, attribution }) {
@@ -60,6 +43,7 @@ export class FieldLayer {
     if (this.layer) this.map.removeLayer(this.layer);
     this.layer = null;
     this.result = null;
+    this.stopgap = null;
   }
 
   // The chosen time or model changed.
@@ -75,24 +59,29 @@ export class FieldLayer {
 
   async refresh() {
     if (!this.result) this.onStatus({ state: 'loading' });
+    const model = this.getModel();
+    const time = this.getTime();
     try {
-      const result = await this.loads.get(this.entry.id, this.getModel(), this.getTime());
-      if (!result) return;
-      if (result !== this.result) {
-        this.result = result;
-        this.draw();
-      }
-      const model = this.getModel();
-      this.onStatus({
-        state: 'ok',
-        validTime: result.validTime,
-        note: usesFallback(this.entry, model) ? 'Only available from GFS' : null,
-        source: sourceFor(this.entry, model).product,
+      const result = await this.loads.get(this.entry.id, model, time, 1, {
+        stopgaps: stopgapsFor(this.entry, model, time, 1, { showing: this.result }),
+        onEarly: (early, stopgap) => this.show(early, stopgap),
       });
+      if (result) this.show(result);
     } catch (error) {
-      this.onStatus(loadProblem(error, CANT_REACH, this.result?.validTime));
+      this.onStatus(loadProblem(error, this.stopgap?.problem ?? CANT_REACH, this.result?.validTime));
       throw error;
     }
+  }
+
+  // `stopgap` says what's special about it when it isn't what was asked for, but stands in until that comes.
+  show(result, stopgap = null) {
+    this.stopgap = stopgap;
+    if (result !== this.result) {
+      this.result = result;
+      this.draw();
+    }
+    const note = stopgap?.note ?? (usesFallback(this.entry, this.getModel()) ? 'Only available from GFS' : null);
+    this.onStatus({ state: 'ok', validTime: result.validTime, note, source: result.product });
   }
 
   draw() {
@@ -102,6 +91,7 @@ export class FieldLayer {
       this.layer.redraw();
       return;
     }
+    const { PaintedLayer } = flatTiles();
     this.layer = new PaintedLayer(grid, this.lookup, this.sample, {
       pane: this.pane,
       opacity: this.opacity,

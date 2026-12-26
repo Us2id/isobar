@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  candidates, fieldHour, findEcmwfField, findNoaaField, onHost, parseEcmwfIndex, parseNoaaIndex, previousHour, PRODUCTS, runsFor, windowStart,
+  candidates, fieldHour, findEcmwfField, findNoaaField, hasSmallFiles, onHost, parseEcmwfIndex, parseNoaaIndex, previousHour, productFor, PRODUCTS, runsFor, windowStart,
 } from '../js/sources.js';
 
 const HOUR = 3_600_000;
@@ -165,12 +165,15 @@ test('finds the file before one, and when its averages began', () => {
   assert.equal(windowStart('7 hour fcst', 7), 6);
 });
 
-test('offers the thinned GFS files only where they exist', () => {
+test('reads thinned GFS data from files of its own, for every third hour', () => {
   const run = Date.UTC(2026, 11, 25, 6);
-  assert.equal(PRODUCTS.gfs.thinUrl(run, 9, 2), 'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261225/06/atmos/gfs.t06z.pgrb2.0p50.f009');
-  assert.match(PRODUCTS.gfs.thinUrl(run, 126, 4), /pgrb2\.1p00\.f126$/);
-  assert.equal(PRODUCTS.gfs.thinUrl(run, 8, 2), null, 'only every third hour');
-  assert.equal(PRODUCTS.gfs.thinUrl(run, 9, 3), null);
+  assert.equal(productFor('gfs', 2).fileUrl(run, 9), 'https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.20261225/06/atmos/gfs.t06z.pgrb2.0p50.f009');
+  assert.match(productFor('gfs', 4).fileUrl(run, 126), /pgrb2\.1p00\.f126$/);
+  assert.deepEqual([7, 8, 10].map(productFor('gfs', 4).step), [6, 9, 9]);
+  assert.equal(productFor('gfs', 1), PRODUCTS.gfs);
+  assert.equal(productFor('gfs', 3), PRODUCTS.gfs, 'there are no files with every third point');
+  assert.equal(productFor('ecmwf', 4), PRODUCTS.ecmwf);
+  assert.deepEqual([hasSmallFiles('gfs', 4), hasSmallFiles('gfs', 1), hasSmallFiles('wave', 4)], [true, false, false]);
 });
 
 test('works out which file an offset field reads', () => {

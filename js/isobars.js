@@ -1,7 +1,9 @@
 // Lines of equal pressure with H and L marks, drawn from the forecast pressure field.
+import { fieldById } from './catalog/fields.js';
 import { LatestLoad } from './jobs.js';
 import { repeatWhileVisible } from './schedule.js';
 import { loadProblem } from './status.js';
+import { stopgapsFor } from './stopgaps.js';
 
 const INTERVAL_HPA = 4;
 const THIN = 4; // 1° is plenty for smooth lines, and far quicker to trace
@@ -92,6 +94,7 @@ export class IsobarLayer {
     if (this.group) this.map.removeLayer(this.group);
     this.group = null;
     this.result = null;
+    this.stopgap = null;
   }
 
   update() {
@@ -105,18 +108,28 @@ export class IsobarLayer {
 
   async refresh() {
     if (!this.result) this.onStatus({ state: 'loading' });
+    const model = this.getModel();
+    const time = this.getTime();
     try {
-      const result = await this.loads.get('mslp', this.getModel(), this.getTime(), THIN);
-      if (!result) return;
-      if (result !== this.result) {
-        this.result = result;
-        this.draw();
-      }
-      this.onStatus({ state: 'ok', validTime: result.validTime, source: result.product });
+      const result = await this.loads.get('mslp', model, time, THIN, {
+        stopgaps: stopgapsFor(fieldById('mslp'), model, time, THIN, { showing: this.result }),
+        onEarly: (early, stopgap) => this.show(early, stopgap),
+      });
+      if (result) this.show(result);
     } catch (error) {
-      this.onStatus(loadProblem(error, "Can't load pressure data. Retrying.", this.result?.validTime));
+      this.onStatus(loadProblem(error, this.stopgap?.problem ?? "Can't load pressure data. Retrying.", this.result?.validTime));
       throw error;
     }
+  }
+
+  // `stopgap` says what's special about it when it isn't what was asked for, but stands in until that comes.
+  show(result, stopgap = null) {
+    this.stopgap = stopgap;
+    if (result !== this.result) {
+      this.result = result;
+      this.draw();
+    }
+    this.onStatus({ state: 'ok', validTime: result.validTime, note: stopgap?.note, source: result.product });
   }
 
   // The pressure lines and marks for the current field, in plain numbers.
